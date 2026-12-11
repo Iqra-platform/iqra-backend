@@ -1,0 +1,21 @@
+extends:
+  - minimal
+rules:
+  no-invalid-media-type-examples: error
+apis:
+  gateway-public:
+    root: openapi/gateway-public.yaml
+    x-openapi-ts:
+      output: generated/gateway-public.d.ts
+  gateway-internal:
+    root: openapi/gateway-internal.yaml
+    x-openapi-ts:
+      output: generated/gateway-internal.d.ts
+  control-plane-internal:
+    root: openapi/control-plane-internal.yaml
+    x-openapi-ts:
+      output: generated/control-plane-internal.d.ts
+  control-plane-admin:
+    root: openapi/control-plane-admin.yaml
+    x-openapi-ts:
+      output: generated/control-plane-admin.d.ts

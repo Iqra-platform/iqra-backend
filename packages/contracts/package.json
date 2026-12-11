@@ -1,1 +1,31 @@
-{"name":"@iqra/contracts","private":true,"version":"0.0.0","type":"module"}
+{
+  "name": "@iqra/contracts",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "devDependencies": {
+    "@redocly/cli": "2.91.0",
+    "@stoplight/prism-cli": "5.16.0",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "openapi-typescript": "7.13.0",
+    "yaml": "2.9.1"
+  },
+  "scripts": {
+    "lint": "redocly lint --config redocly.yaml",
+    "generate": "openapi-typescript --redocly redocly.yaml",
+    "check:generated": "openapi-typescript --redocly redocly.yaml --check",
+    "test": "node --test test/*.test.mjs",
+    "mock": "prism mock --host 127.0.0.1 openapi/gateway-public.yaml",
+    "mock:admin": "prism mock --host 127.0.0.1 openapi/control-plane-admin.yaml",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    "./errors": "./errors.ts",
+    "./limits": "./limits.ts",
+    "./gateway-public": "./generated/gateway-public.d.ts",
+    "./gateway-internal": "./generated/gateway-internal.d.ts",
+    "./control-plane-internal": "./generated/control-plane-internal.d.ts",
+    "./control-plane-admin": "./generated/control-plane-admin.d.ts"
+  }
+}

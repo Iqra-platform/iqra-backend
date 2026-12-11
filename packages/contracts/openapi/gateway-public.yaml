@@ -1,0 +1,3277 @@
+openapi: 3.1.0
+info:
+  title: Iqra reader Gateway
+  version: 0.1.0
+  description: Draft for M0. Config is served from the app origin at /config/v1.json.
+    Authenticated reader routes can return a sync hint. Small reading changes are
+    journaled before acknowledgment.
+servers:
+- url: /v1
+security:
+- readerJwt: []
+paths:
+  /auth/google:
+    post:
+      operationId: signIn
+      summary: Exchange a Google authorization code
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                  minLength: 1
+                platform:
+                  type: string
+                  enum:
+                  - web
+                  - android
+                redirectUri:
+                  type: string
+                  format: uri
+                appVersion:
+                  type: string
+                  minLength: 1
+              required:
+              - code
+              - platform
+              - redirectUri
+              - appVersion
+      responses:
+        '200':
+          description: Iqra session
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  accessToken:
+                    type: string
+                    minLength: 1
+                  expiresIn:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  refreshToken:
+                    type: string
+                    minLength: 1
+                  account:
+                    $ref: '#/components/schemas/Account'
+                  plan:
+                    type: string
+                    enum:
+                    - free
+                    - subscriber
+                  limits:
+                    $ref: '#/components/schemas/Limits'
+                required:
+                - accessToken
+                - expiresIn
+                - account
+                - plan
+                - limits
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            Set-Cookie:
+              description: Rotated web refresh cookie
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '502':
+          $ref: '#/components/responses/Error502'
+  /auth/refresh:
+    post:
+      operationId: refresh
+      summary: Refresh the Iqra session
+      security:
+      - webRefreshCookie: []
+      - {}
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - in: header
+        name: X-Iqra-Csrf
+        required: false
+        schema:
+          const: '1'
+      responses:
+        '200':
+          description: Session rotated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            Set-Cookie:
+              description: Rotated web refresh cookie
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                refreshToken:
+                  type: string
+                  minLength: 1
+              required:
+              - refreshToken
+      description: 'Android sends a refresh token in JSON. Web sends the __Host-iqra_rt
+        cookie with X-Iqra-Csrf: 1 and an allowed Origin.'
+  /auth/google/scopes:
+    post:
+      operationId: grantScopes
+      summary: Grant Calendar access
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                  minLength: 1
+                scopes:
+                  type: array
+                  items:
+                    const: calendar
+                  minItems: 1
+                  maxItems: 1
+              required:
+              - code
+              - scopes
+      responses:
+        '200':
+          description: Granted scopes
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  scopes:
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                required:
+                - scopes
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400Reader'
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+  /auth/signout:
+    post:
+      operationId: signOut
+      summary: Revoke this session
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      responses:
+        '204':
+          description: Revoked
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /auth/signout-all:
+    post:
+      operationId: signOutAll
+      summary: Revoke all sessions
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      responses:
+        '204':
+          description: Revoked
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /me:
+    get:
+      operationId: getMe
+      summary: Read profile, usage and devices
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      responses:
+        '200':
+          description: Reader profile
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  account:
+                    $ref: '#/components/schemas/Account'
+                  plan:
+                    type: string
+                    enum:
+                    - free
+                    - subscriber
+                  state:
+                    type: string
+                    enum:
+                    - active
+                    - throttled
+                    - suspended
+                    - blocked
+                    - deleting
+                  until:
+                    anyOf:
+                    - type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    - type: 'null'
+                  devices:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Device'
+                  usageToday:
+                    $ref: '#/components/schemas/Counters'
+                  usageMonth:
+                    $ref: '#/components/schemas/Counters'
+                  limits:
+                    $ref: '#/components/schemas/Limits'
+                required:
+                - account
+                - plan
+                - state
+                - until
+                - devices
+                - usageToday
+                - usageMonth
+                - limits
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+  /me/devices/{sid}:
+    delete:
+      operationId: revokeDevice
+      summary: Revoke a device session
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: sid
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '204':
+          description: Revoked
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+  /account:
+    delete:
+      operationId: deleteAccount
+      summary: Request account deletion
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                confirm:
+                  const: true
+                wipeAppData:
+                  type: boolean
+              required:
+              - confirm
+              - wipeAppData
+      responses:
+        '202':
+          description: Deletion requested
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /sync/state:
+    get:
+      operationId: getSyncState
+      summary: Read legacy shard revisions
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: header
+        name: If-None-Match
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Current revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  shards:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        rev:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        size:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - rev
+                      - size
+                required:
+                - revision
+                - shards
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '304':
+          description: Revision unchanged
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+  /sync/shards/{name}:
+    get:
+      operationId: readShard
+      summary: Read a legacy shard
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: name
+        required: true
+        schema:
+          $ref: '#/components/schemas/ShardName'
+      responses:
+        '200':
+          description: JSON shard
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+            ETag:
+              description: Shard revision
+              schema:
+                type: string
+                minLength: 1
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '404':
+          $ref: '#/components/responses/Error404Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+        '502':
+          $ref: '#/components/responses/Error502Sync'
+    put:
+      operationId: writeShard
+      summary: Write a non-reading shard at the expected revision
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: name
+        required: true
+        schema:
+          $ref: '#/components/schemas/ShardName'
+      - in: header
+        name: If-Match
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Shard committed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  rev:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                required:
+                - rev
+                - revision
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400Sync'
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '409':
+          $ref: '#/components/responses/Error409Sync'
+        '413':
+          $ref: '#/components/responses/Error413Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+        '502':
+          $ref: '#/components/responses/Error502Sync'
+        '503':
+          $ref: '#/components/responses/Error503Sync'
+  /sync/batch:
+    post:
+      operationId: writeShards
+      summary: Write a batch of non-reading shards
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                writes:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      name:
+                        $ref: '#/components/schemas/ShardName'
+                      baseRev:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      content:
+                        type: object
+                        additionalProperties: true
+                    required:
+                    - name
+                    - baseRev
+                    - content
+                  minItems: 1
+                  maxItems: 10
+              required:
+              - writes
+      responses:
+        '200':
+          description: Independent shard results
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        name:
+                          $ref: '#/components/schemas/ShardName'
+                        status:
+                          type: integer
+                        rev:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - name
+                      - status
+                  revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                required:
+                - results
+                - revision
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400Sync'
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '413':
+          $ref: '#/components/responses/Error413Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+  /sync/changes:
+    post:
+      operationId: appendReadingChanges
+      summary: Append settled reading changes
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AppendChanges'
+            example:
+              operations:
+              - opId: 018fd313-0654-7562-b346-dc1d9548601f
+                kind: position
+                bookId: 86c50533-bef0-4312-83ef-dac359268003
+                recordId: 86c50533-bef0-4312-83ef-dac359268003
+                modifiedAt: 1796994000000
+                deleted: false
+                payload:
+                  format: pdf
+                  page: 41
+      responses:
+        '200':
+          description: Durably accepted operations
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  accepted:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+                  revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                required:
+                - accepted
+                - revision
+              example:
+                accepted:
+                - 018fd313-0654-7562-b346-dc1d9548601f
+                revision: 121
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400Sync'
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '409':
+          $ref: '#/components/responses/Error409Sync'
+        '413':
+          $ref: '#/components/responses/Error413Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+        '503':
+          $ref: '#/components/responses/Error503Sync'
+      description: Validate the entire batch before mutation. Acknowledge only durable
+        commits. Repeating the same operation ID and content returns the original
+        outcome. A different payload with the same ID returns 409.
+    get:
+      operationId: pullReadingChanges
+      summary: Pull missing reading revisions
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: query
+        name: after
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 4096
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      responses:
+        '200':
+          description: Change page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePage'
+              example:
+                changes:
+                - kind: position
+                  bookId: 86c50533-bef0-4312-83ef-dac359268003
+                  recordId: 86c50533-bef0-4312-83ef-dac359268003
+                  modifiedAt: 1796994000000
+                  deleted: false
+                  payload:
+                    format: pdf
+                    page: 41
+                  writerId: install-example
+                  rev: 121
+                nextCursor: example-cursor
+                hasMore: false
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400Sync'
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '410':
+          $ref: '#/components/responses/Error410Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+        '503':
+          $ref: '#/components/responses/Error503Sync'
+      description: Return changes after an opaque reader-bound cursor with a fixed
+        upper revision during pagination. Use bootstrap on 410. Persist the new cursor
+        only after local application.
+  /sync/bootstrap:
+    get:
+      operationId: bootstrapReadingChanges
+      summary: Bootstrap or reset reading state
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 4096
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+      responses:
+        '200':
+          description: Pinned snapshot page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BootstrapPage'
+              example:
+                revision: 121
+                records:
+                - kind: position
+                  bookId: 86c50533-bef0-4312-83ef-dac359268003
+                  recordId: 86c50533-bef0-4312-83ef-dac359268003
+                  modifiedAt: 1796994000000
+                  deleted: false
+                  payload:
+                    format: pdf
+                    page: 41
+                  writerId: install-example
+                nextCursor: example-cursor
+                hasMore: false
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Iqra-Config-Version:
+              description: Active configuration revision
+              schema:
+                type: string
+                minLength: 1
+        '400':
+          $ref: '#/components/responses/Error400Sync'
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          $ref: '#/components/responses/Error403Sync'
+        '410':
+          $ref: '#/components/responses/Error410Sync'
+        '429':
+          $ref: '#/components/responses/Error429Sync'
+        '503':
+          $ref: '#/components/responses/Error503Sync'
+      description: Start a consistent reader snapshot with no cursor, or continue
+        it with the previous page's opaque cursor. Apply pending device edits after
+        the snapshot.
+  /books/uploads:
+    post:
+      operationId: startUpload
+      summary: Create a resumable Drive upload
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                mimeType:
+                  type: string
+                  minLength: 1
+                sizeBytes:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+                sha256:
+                  type: string
+                  pattern: ^[a-fA-F0-9]{64}$
+                kind:
+                  type: string
+                  enum:
+                  - book
+                  - cover
+              required:
+              - name
+              - mimeType
+              - sizeBytes
+              - sha256
+              - kind
+      responses:
+        '200':
+          description: Upload session
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  uploadUrl:
+                    type: string
+                    format: uri
+                  fileId:
+                    type: string
+                    minLength: 1
+                required:
+                - uploadUrl
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400Reader'
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '413':
+          $ref: '#/components/responses/Error413Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+        '503':
+          $ref: '#/components/responses/Error503Reader'
+  /books/uploads/{fileId}/complete:
+    post:
+      operationId: finishUpload
+      summary: Commit uploaded bytes
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: fileId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                sizeBytes:
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+              required:
+              - sizeBytes
+      responses:
+        '200':
+          description: Upload committed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  fileId:
+                    type: string
+                    minLength: 1
+                required:
+                - fileId
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400Reader'
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+  /books/files/{fileId}:
+    get:
+      operationId: downloadBook
+      summary: Stream a book or cover
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: fileId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - in: header
+        name: Range
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      - in: query
+        name: restore
+        required: false
+        schema:
+          const: '1'
+      responses:
+        '200':
+          description: Full content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '206':
+          description: Partial content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+            Accept-Ranges:
+              description: Supported ranges
+              schema:
+                type: string
+                minLength: 1
+            Content-Range:
+              description: Returned byte range
+              schema:
+                type: string
+                minLength: 1
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+        '416':
+          $ref: '#/components/responses/Error416Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+        '503':
+          $ref: '#/components/responses/Error503Reader'
+    delete:
+      operationId: deleteBook
+      summary: Delete a book or cover
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: fileId
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '204':
+          description: Deleted
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+  /books/picker-token:
+    post:
+      operationId: createPickerToken
+      summary: Request a scoped Picker token if G4 selects option B
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      responses:
+        '200':
+          description: Picker token
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  accessToken:
+                    type: string
+                    minLength: 1
+                  expiresIn:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                required:
+                - accessToken
+                - expiresIn
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+      x-iqra-proposed: true
+  /calendar/calendars:
+    get:
+      operationId: listCalendars
+      summary: List writable calendars
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      responses:
+        '200':
+          description: Calendars
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                    summary:
+                      type: string
+                      minLength: 1
+                  required:
+                  - id
+                  - summary
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+  /calendar/events:
+    get:
+      operationId: listEvents
+      summary: List Iqra reminder events
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: query
+        name: prefix
+        required: false
+        schema:
+          const: iqrar
+      responses:
+        '200':
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CalendarEvent'
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+    post:
+      operationId: createEvent
+      summary: Create an Iqra reminder event
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalendarEvent'
+      responses:
+        '200':
+          description: Event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEvent'
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400Reader'
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+  /calendar/events/{id}:
+    put:
+      operationId: updateEvent
+      summary: Update an Iqra reminder event
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalendarEvent'
+      responses:
+        '200':
+          description: Event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEvent'
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400Reader'
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+    delete:
+      operationId: deleteEvent
+      summary: Delete an Iqra reminder event
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - $ref: '#/components/parameters/XIqraAppliedCursor'
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '204':
+          description: Deleted
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            X-Iqra-Need-Sync:
+              description: Whether the account has newer reading changes
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+            X-Iqra-Sync-Revision:
+              description: Latest committed reading revision
+              schema:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400Reader'
+        '401':
+          $ref: '#/components/responses/Error401Reader'
+        '403':
+          $ref: '#/components/responses/Error403Reader'
+        '404':
+          $ref: '#/components/responses/Error404Reader'
+        '429':
+          $ref: '#/components/responses/Error429Reader'
+        '502':
+          $ref: '#/components/responses/Error502Reader'
+  /health:
+    get:
+      operationId: getHealth
+      summary: Check Gateway health
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  ok:
+                    const: true
+                  version:
+                    type: string
+                    minLength: 1
+                required:
+                - ok
+              example:
+                ok: true
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+  /config/v1.json:
+    get:
+      operationId: getConfig
+      summary: Read public app configuration
+      security: []
+      responses:
+        '200':
+          description: Deployment configuration document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicConfig'
+              example:
+                schema: 1
+                version: 2026-12-11.1
+                values:
+                  sync.enabled: true
+                  readingSync.pageSettleMs: 1000
+                rules:
+                - platform: android
+                  values:
+                    readingSync.activePollSec: 300
+          headers:
+            Iqra-Request-Id:
+              description: Identifier for this request
+              schema:
+                type: string
+                minLength: 1
+            ETag:
+              description: Config entity tag
+              schema:
+                type: string
+                minLength: 1
+        '304':
+          description: Configuration unchanged
+          headers:
+            ETag:
+              description: Config entity tag
+              schema:
+                type: string
+                minLength: 1
+      parameters:
+      - in: header
+        name: If-None-Match
+        schema:
+          type: string
+          minLength: 1
+    servers:
+    - url: /
+components:
+  securitySchemes:
+    readerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    webRefreshCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-iqra_rt
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - bad_request
+          - token_expired
+          - session_revoked
+          - reauth_required
+          - scope_required
+          - account_suspended
+          - csrf_failed
+          - feature_disabled
+          - not_found
+          - consent_required
+          - conflict
+          - shard_locked
+          - reset_required
+          - too_large
+          - range_not_satisfiable
+          - rate_limited
+          - google_error
+          - busy
+        message:
+          type: string
+          minLength: 1
+        retryAfterSec:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        limit:
+          type: string
+          minLength: 1
+        rev:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        until:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          - type: 'null'
+        reasonCode:
+          type: string
+          minLength: 1
+      required:
+      - error
+      - message
+    Account:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+        picture:
+          anyOf:
+          - type: string
+            format: uri
+          - type: 'null'
+      required:
+      - id
+      - email
+    TokenPair:
+      type: object
+      additionalProperties: false
+      properties:
+        accessToken:
+          type: string
+          minLength: 1
+        expiresIn:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        refreshToken:
+          type: string
+          minLength: 1
+      required:
+      - accessToken
+      - expiresIn
+    Device:
+      type: object
+      additionalProperties: false
+      properties:
+        sid:
+          type: string
+          minLength: 1
+        platform:
+          type: string
+          enum:
+          - web
+          - android
+        lastUsedAt:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        current:
+          type: boolean
+      required:
+      - sid
+      - platform
+      - lastUsedAt
+      - current
+    Counters:
+      type: object
+      additionalProperties:
+        type: integer
+        minimum: 0
+        maximum: 9007199254740991
+    Limits:
+      type: object
+      additionalProperties:
+        anyOf:
+        - type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        - type: number
+        - type: boolean
+        - type: array
+          items:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    ShardName:
+      type: string
+      minLength: 1
+      pattern: ^(?:(?:epub-)?(?:library|review)|reading-imports|book-[0-9A-Fa-f-]{8,64}|sessions-[0-9]{4}-[0-9]{2})\.json$
+    CalendarEvent:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+        description:
+          type: string
+          minLength: 1
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        timeZone:
+          type: string
+          minLength: 1
+        recurrence:
+          type: array
+          items:
+            type: string
+            minLength: 1
+      required:
+      - title
+      - startsAt
+      - endsAt
+      - timeZone
+    ReadingOperation:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        properties:
+          opId:
+            type: string
+            format: uuid
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          deleted:
+            const: false
+          kind:
+            const: position
+          payload:
+            $ref: '#/components/schemas/ReadingPositionPayload'
+        required:
+        - opId
+        - bookId
+        - recordId
+        - modifiedAt
+        - deleted
+        - kind
+        - payload
+      - type: object
+        additionalProperties: false
+        properties:
+          opId:
+            type: string
+            format: uuid
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          deleted:
+            const: false
+          kind:
+            const: annotation
+          payload:
+            $ref: '#/components/schemas/AnnotationPayload'
+        required:
+        - opId
+        - bookId
+        - recordId
+        - modifiedAt
+        - deleted
+        - kind
+        - payload
+      - type: object
+        additionalProperties: false
+        properties:
+          opId:
+            type: string
+            format: uuid
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          deleted:
+            const: true
+          kind:
+            type: string
+            enum:
+            - position
+            - annotation
+        required:
+        - opId
+        - bookId
+        - recordId
+        - modifiedAt
+        - deleted
+        - kind
+    ReadingRecord:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        properties:
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          writerId:
+            type: string
+            minLength: 1
+          deleted:
+            const: false
+          kind:
+            const: position
+          payload:
+            $ref: '#/components/schemas/ReadingPositionPayload'
+        required:
+        - bookId
+        - recordId
+        - modifiedAt
+        - writerId
+        - deleted
+        - kind
+        - payload
+      - type: object
+        additionalProperties: false
+        properties:
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          writerId:
+            type: string
+            minLength: 1
+          deleted:
+            const: false
+          kind:
+            const: annotation
+          payload:
+            $ref: '#/components/schemas/AnnotationPayload'
+        required:
+        - bookId
+        - recordId
+        - modifiedAt
+        - writerId
+        - deleted
+        - kind
+        - payload
+      - type: object
+        additionalProperties: false
+        properties:
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          writerId:
+            type: string
+            minLength: 1
+          deleted:
+            const: true
+          kind:
+            type: string
+            enum:
+            - position
+            - annotation
+        required:
+        - bookId
+        - recordId
+        - modifiedAt
+        - writerId
+        - deleted
+        - kind
+    Change:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        properties:
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          writerId:
+            type: string
+            minLength: 1
+          deleted:
+            const: false
+          rev:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          kind:
+            const: position
+          payload:
+            $ref: '#/components/schemas/ReadingPositionPayload'
+        required:
+        - bookId
+        - recordId
+        - modifiedAt
+        - writerId
+        - deleted
+        - rev
+        - kind
+        - payload
+      - type: object
+        additionalProperties: false
+        properties:
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          writerId:
+            type: string
+            minLength: 1
+          deleted:
+            const: false
+          rev:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          kind:
+            const: annotation
+          payload:
+            $ref: '#/components/schemas/AnnotationPayload'
+        required:
+        - bookId
+        - recordId
+        - modifiedAt
+        - writerId
+        - deleted
+        - rev
+        - kind
+        - payload
+      - type: object
+        additionalProperties: false
+        properties:
+          bookId:
+            type: string
+            format: uuid
+          recordId:
+            type: string
+            minLength: 1
+            maxLength: 256
+          modifiedAt:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          writerId:
+            type: string
+            minLength: 1
+          deleted:
+            const: true
+          rev:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          kind:
+            type: string
+            enum:
+            - position
+            - annotation
+        required:
+        - bookId
+        - recordId
+        - modifiedAt
+        - writerId
+        - deleted
+        - rev
+        - kind
+    AppendChanges:
+      type: object
+      additionalProperties: false
+      properties:
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReadingOperation'
+          minItems: 1
+          maxItems: 200
+      required:
+      - operations
+    ChangePage:
+      type: object
+      additionalProperties: false
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Change'
+        nextCursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        hasMore:
+          type: boolean
+      required:
+      - changes
+      - nextCursor
+      - hasMore
+    BootstrapPage:
+      type: object
+      additionalProperties: false
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReadingRecord'
+        nextCursor:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        hasMore:
+          type: boolean
+      required:
+      - revision
+      - records
+      - nextCursor
+      - hasMore
+    EpubLocation:
+      type: object
+      properties:
+        version:
+          const: 1
+        path:
+          type: string
+          minLength: 1
+          maxLength: 256
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      required:
+      - version
+      - path
+      - offset
+      additionalProperties: false
+    EpubTextAnchor:
+      type: object
+      properties:
+        version:
+          const: 1
+        path:
+          type: string
+          minLength: 1
+          maxLength: 256
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        end:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        quote:
+          type: string
+          maxLength: 32768
+        prefix:
+          type: string
+          maxLength: 32768
+        suffix:
+          type: string
+          maxLength: 32768
+      required:
+      - version
+      - path
+      - offset
+      - end
+      - quote
+      - prefix
+      - suffix
+      additionalProperties: false
+    PdfTextAnchor:
+      type: object
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        start:
+          type: object
+          properties:
+            item:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            offset:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+          required:
+          - item
+          - offset
+          additionalProperties: false
+        end:
+          type: object
+          properties:
+            item:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            offset:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+          required:
+          - item
+          - offset
+          additionalProperties: false
+        rects:
+          type: array
+          items:
+            type: object
+            properties:
+              x:
+                type: number
+                minimum: 0
+                maximum: 1
+              y:
+                type: number
+                minimum: 0
+                maximum: 1
+              w:
+                type: number
+                minimum: 0
+                maximum: 1
+              h:
+                type: number
+                minimum: 0
+                maximum: 1
+            required:
+            - x
+            - y
+            - w
+            - h
+            additionalProperties: false
+          maxItems: 200
+        quote:
+          type: string
+          maxLength: 32768
+      required:
+      - page
+      - start
+      - end
+      - rects
+      - quote
+      additionalProperties: false
+    ReadingPositionPayload:
+      oneOf:
+      - type: object
+        properties:
+          format:
+            const: pdf
+          page:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          offset:
+            type: number
+            minimum: 0
+            maximum: 1
+          zoom:
+            type: number
+            exclusiveMinimum: 0
+          view:
+            enum:
+            - page
+            - reflow
+        required:
+        - format
+        - page
+        additionalProperties: false
+      - type: object
+        properties:
+          format:
+            const: epub
+          location:
+            $ref: '#/components/schemas/EpubLocation'
+        required:
+        - format
+        - location
+        additionalProperties: false
+    AnnotationPayload:
+      type: object
+      properties:
+        type:
+          enum:
+          - highlight
+          - note
+        page:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        color:
+          enum:
+          - yellow
+          - green
+          - blue
+          - pink
+        text:
+          $ref: '#/components/schemas/PdfTextAnchor'
+        epub:
+          oneOf:
+          - $ref: '#/components/schemas/EpubLocation'
+          - $ref: '#/components/schemas/EpubTextAnchor'
+        body:
+          type: string
+          maxLength: 32768
+        embeddedPdf:
+          type: boolean
+        embeddedRects:
+          type: array
+          items:
+            type: object
+            properties:
+              x:
+                type: number
+                minimum: 0
+                maximum: 1
+              y:
+                type: number
+                minimum: 0
+                maximum: 1
+              w:
+                type: number
+                minimum: 0
+                maximum: 1
+              h:
+                type: number
+                minimum: 0
+                maximum: 1
+            required:
+            - x
+            - y
+            - w
+            - h
+            additionalProperties: false
+          maxItems: 200
+        importedQuote:
+          type: string
+          maxLength: 32768
+        tags:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          maxItems: 50
+        createdAt:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+      required:
+      - type
+      - tags
+      - createdAt
+      additionalProperties: false
+    PublicConfig:
+      type: object
+      properties:
+        schema:
+          const: 1
+        version:
+          type: string
+          minLength: 1
+        values:
+          type: object
+          additionalProperties:
+            anyOf:
+            - type: boolean
+            - type: number
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              platform:
+                enum:
+                - web
+                - android
+                - desktop
+              minAppVersion:
+                type: string
+                minLength: 1
+              maxAppVersion:
+                type: string
+                minLength: 1
+              values:
+                type: object
+                additionalProperties:
+                  anyOf:
+                  - type: boolean
+                  - type: number
+            required:
+            - values
+            additionalProperties: false
+      required:
+      - schema
+      - version
+      - values
+      additionalProperties: false
+  responses:
+    Error400:
+      description: bad_request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: bad_request
+            message: Malformed request
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+    Error409:
+      description: consent_required, conflict, shard_locked
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: consent_required
+            message: Google consent required
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+    Error429:
+      description: rate_limited
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: rate_limited
+            message: Request budget exceeded
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        Retry-After:
+          description: Seconds until retry
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+    Error502:
+      description: google_error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: google_error
+            message: Google request failed
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+    Error401:
+      description: token_expired, session_revoked, reauth_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: token_expired
+            message: Access token expired
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+    Error403:
+      description: scope_required, account_suspended, csrf_failed, feature_disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: scope_required
+            message: Google scope required
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+    Error400Reader:
+      description: bad_request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: bad_request
+            message: Malformed request
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    Error401Reader:
+      description: token_expired, session_revoked, reauth_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: token_expired
+            message: Access token expired
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    Error403Reader:
+      description: scope_required, account_suspended, csrf_failed, feature_disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: scope_required
+            message: Google scope required
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    Error502Reader:
+      description: google_error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: google_error
+            message: Google request failed
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    Error404Reader:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: not_found
+            message: Resource not found
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    Error401Sync:
+      description: token_expired, session_revoked, reauth_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: token_expired
+            message: Access token expired
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error403Sync:
+      description: scope_required, account_suspended, csrf_failed, feature_disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: scope_required
+            message: Google scope required
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error429Sync:
+      description: rate_limited
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: rate_limited
+            message: Request budget exceeded
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+        Retry-After:
+          description: Seconds until retry
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+    Error404Sync:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: not_found
+            message: Resource not found
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error502Sync:
+      description: google_error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: google_error
+            message: Google request failed
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error400Sync:
+      description: bad_request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: bad_request
+            message: Malformed request
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error409Sync:
+      description: consent_required, conflict, shard_locked
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: consent_required
+            message: Google consent required
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error413Sync:
+      description: too_large
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: too_large
+            message: Request is too large
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error503Sync:
+      description: busy
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: busy
+            message: Service busy
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+        Retry-After:
+          description: Seconds until retry
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+    Error410Sync:
+      description: reset_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: reset_required
+            message: Bootstrap required
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Iqra-Config-Version:
+          description: Active configuration revision
+          schema:
+            type: string
+            minLength: 1
+    Error413Reader:
+      description: too_large
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: too_large
+            message: Request is too large
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+    Error429Reader:
+      description: rate_limited
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: rate_limited
+            message: Request budget exceeded
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Retry-After:
+          description: Seconds until retry
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+    Error503Reader:
+      description: busy
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: busy
+            message: Service busy
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+        Retry-After:
+          description: Seconds until retry
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+    Error416Reader:
+      description: range_not_satisfiable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: range_not_satisfiable
+            message: Range not satisfiable
+      headers:
+        Iqra-Request-Id:
+          description: Identifier for this request
+          schema:
+            type: string
+            minLength: 1
+        X-Iqra-Need-Sync:
+          description: Whether the account has newer reading changes
+          schema:
+            type: string
+            enum:
+            - 'true'
+            - 'false'
+        X-Iqra-Sync-Revision:
+          description: Latest committed reading revision
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+  parameters:
+    IqraInstallId:
+      in: header
+      name: Iqra-Install-Id
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    IqraAppVersion:
+      in: header
+      name: Iqra-App-Version
+      required: true
+      schema:
+        type: string
+        minLength: 1
+    XIqraAppliedCursor:
+      in: header
+      name: X-Iqra-Applied-Cursor
+      required: false
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 4096

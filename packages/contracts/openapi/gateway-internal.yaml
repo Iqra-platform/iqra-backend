@@ -1,0 +1,844 @@
+openapi: 3.1.0
+info:
+  title: Iqra Gateway service API
+  version: 0.1.0
+  description: Proposed for M0 review. See the backend contract review notes.
+security:
+- iqraSignature: []
+  iqraKeyId: []
+paths:
+  /internal/readers/{rk}:
+    get:
+      operationId: readLedger
+      summary: Read a reader ledger summary
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  state:
+                    type: string
+                    enum:
+                    - active
+                    - throttled
+                    - suspended
+                    - blocked
+                    - deleting
+                  plan:
+                    type: string
+                    enum:
+                    - free
+                    - subscriber
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        sid:
+                          type: string
+                          minLength: 1
+                        platform:
+                          type: string
+                          enum:
+                          - web
+                          - android
+                        lastUsedAt:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - sid
+                      - platform
+                      - lastUsedAt
+                  usageToday:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                  usage7Days:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                  usageMonth:
+                    type: object
+                    additionalProperties:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                  recentEvents:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        at:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        kind:
+                          type: string
+                          minLength: 1
+                        reason:
+                          type: string
+                          minLength: 1
+                      required:
+                      - at
+                      - kind
+                required:
+                - state
+                - plan
+                - devices
+                - usageToday
+                - usage7Days
+                - usageMonth
+                - recentEvents
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /internal/readers/{rk}/plan:
+    put:
+      operationId: changePlan
+      summary: Set a reader plan
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                plan:
+                  type: string
+                  enum:
+                  - free
+                  - subscriber
+                until:
+                  anyOf:
+                  - type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  - type: 'null'
+              required:
+              - plan
+              - until
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /internal/readers/{rk}/limits:
+    put:
+      operationId: setReaderLimits
+      summary: Set reader limit overrides
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                overrides:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: number
+                      minimum: 0
+                    - type: boolean
+                    - type: array
+                      items:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - overrides
+              - reason
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /internal/readers/{rk}/state:
+    post:
+      operationId: setReaderState
+      summary: Set account state
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                state:
+                  type: string
+                  enum:
+                  - active
+                  - suspended
+                  - blocked
+                until:
+                  anyOf:
+                  - type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  - type: 'null'
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - state
+              - reason
+            example:
+              state: suspended
+              until: 1796994000000
+              reason: Manual review
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /internal/readers/{rk}/sessions/revoke:
+    post:
+      operationId: revokeSessions
+      summary: Revoke every reader session
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /internal/readers/{rk}/export:
+    get:
+      operationId: exportLedger
+      summary: Export versioned metadata and encrypted grants
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  format:
+                    const: iqra.ledger-export
+                  v:
+                    const: 1
+                  exportedAt:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  account:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      accountId:
+                        type: string
+                        format: uuid
+                      rk:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      plan:
+                        type: string
+                        enum:
+                        - free
+                        - subscriber
+                      state:
+                        type: string
+                        enum:
+                        - active
+                        - throttled
+                        - suspended
+                        - blocked
+                        - deleting
+                      createdAt:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                    required:
+                    - accountId
+                    - rk
+                    - plan
+                    - state
+                    - createdAt
+                  googleGrant:
+                    anyOf:
+                    - type: object
+                      additionalProperties: false
+                      properties:
+                        refreshEnc:
+                          type: string
+                          minLength: 1
+                        keyVersion:
+                          type: integer
+                          minimum: 1
+                          maximum: 9007199254740991
+                        scopes:
+                          type: string
+                          minLength: 1
+                        status:
+                          type: string
+                          minLength: 1
+                      required:
+                      - refreshEnc
+                      - keyVersion
+                      - scopes
+                      - status
+                    - type: 'null'
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        sid:
+                          type: string
+                          minLength: 1
+                        installId:
+                          type: string
+                          minLength: 1
+                        platform:
+                          type: string
+                          enum:
+                          - web
+                          - android
+                        refreshHash:
+                          type: string
+                          minLength: 1
+                        expiresAt:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - sid
+                      - installId
+                      - platform
+                      - refreshHash
+                      - expiresAt
+                  shards:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                        driveFileId:
+                          type: string
+                          minLength: 1
+                        rev:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        size:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - name
+                      - driveFileId
+                      - rev
+                      - size
+                  usageDays:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        day:
+                          type: string
+                          format: date
+                        syncChecks:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        syncWrites:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        syncReads:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        syncConflicts:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        otherRequests:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        driveUnits:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        downCount:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        downBytes:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        restoreBytes:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        upCount:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        upBytes:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        calendarCalls:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        shardBytesUp:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - day
+                      - driveUnits
+                      - downBytes
+                  restoreGrants:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  overrides:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  outbox:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                required:
+                - format
+                - v
+                - exportedAt
+                - account
+                - googleGrant
+                - sessions
+                - shards
+                - usageDays
+                - restoreGrants
+                - overrides
+                - outbox
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+  /internal/readers/{rk}/usage-seed:
+    put:
+      operationId: seedUsage
+      summary: Restore usage counters
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                days:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      day:
+                        type: string
+                        format: date
+                      syncChecks:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      syncWrites:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      syncReads:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      syncConflicts:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      otherRequests:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      driveUnits:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      downCount:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      downBytes:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      restoreBytes:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      upCount:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      upBytes:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      calendarCalls:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      shardBytesUp:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                    required:
+                    - day
+                    - driveUnits
+                    - downBytes
+                  maxItems: 40
+              required:
+              - days
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /internal/switches:
+    put:
+      operationId: setSwitches
+      summary: Set Gateway switches and plan limits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                switches:
+                  type: object
+                  additionalProperties:
+                    type: boolean
+                limits:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    free:
+                      type: object
+                      additionalProperties:
+                        anyOf:
+                        - type: number
+                          minimum: 0
+                        - type: boolean
+                        - type: array
+                          items:
+                            type: integer
+                            minimum: 0
+                            maximum: 9007199254740991
+                    subscriber:
+                      type: object
+                      additionalProperties:
+                        anyOf:
+                        - type: number
+                          minimum: 0
+                        - type: boolean
+                        - type: array
+                          items:
+                            type: integer
+                            minimum: 0
+                            maximum: 9007199254740991
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - reason
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /internal/dev/session:
+    post:
+      operationId: createDevSession
+      summary: Create a synthetic Dev session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                installId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+              required:
+              - rk
+              - installId
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  accessToken:
+                    type: string
+                    minLength: 1
+                  expiresIn:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                required:
+                - accessToken
+                - expiresIn
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+      description: Available only for synthetic readers when DEV_TOOLS is enabled
+        in Dev.
+  /internal/dev/readers/{rk}/alarm:
+    post:
+      operationId: runDevAlarm
+      summary: Run a synthetic reader alarm
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      responses:
+        '204':
+          description: Operation completed
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+      description: Available only for synthetic readers when DEV_TOOLS is enabled
+        in Dev.
+components:
+  securitySchemes:
+    iqraSignature:
+      type: apiKey
+      in: header
+      name: Iqra-Signature
+      description: t=<unix>,v1=<hex HMAC-SHA-256(key, timestamp + LF + METHOD + LF
+        + path + LF + hex(SHA-256(raw request body)))>. Maximum signed timestamp skew
+        is 300 seconds.
+    iqraKeyId:
+      type: apiKey
+      in: header
+      name: Iqra-Key-Id
+      description: Identifies the service key used for Iqra-Signature.
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - bad_request
+          - token_expired
+          - session_revoked
+          - reauth_required
+          - scope_required
+          - account_suspended
+          - csrf_failed
+          - feature_disabled
+          - not_found
+          - consent_required
+          - conflict
+          - shard_locked
+          - reset_required
+          - too_large
+          - range_not_satisfiable
+          - rate_limited
+          - google_error
+          - busy
+        message:
+          type: string
+          minLength: 1
+        retryAfterSec:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        limit:
+          type: string
+          minLength: 1
+        rev:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        until:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          - type: 'null'
+        reasonCode:
+          type: string
+          minLength: 1
+      required:
+      - error
+      - message
+  responses:
+    Error401:
+      description: token_expired, session_revoked, reauth_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error403:
+      description: scope_required, account_suspended, csrf_failed, feature_disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error404:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error400:
+      description: bad_request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+servers:
+- url: /
