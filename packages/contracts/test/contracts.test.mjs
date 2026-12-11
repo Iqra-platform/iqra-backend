@@ -73,3 +73,14 @@ test('configured defaults fit their declared ranges and ordering', () => {
     assert.ok(limits['readingSync.activePollSec'].defaults[plan] <= limits['readingSync.idlePollSec'].defaults[plan]);
   }
 });
+
+test('ingest accepts documented events in a bounded batch', () => {
+  const api = parse(readFileSync(new URL('openapi/control-plane-internal.yaml', root), 'utf8'));
+  const schema = api.paths['/internal/ingest'].post.requestBody.content['application/json'].schema;
+  const check = ajv.compile(resolveSchema(schema, api));
+  const created = readJson('fixtures/account.created.valid.json');
+  const governor = readJson('fixtures/governor.daily.valid.json');
+  assert.ok(check({ messages: [created, governor] }), JSON.stringify(check.errors));
+  assert.equal(check({ messages: Array(101).fill(created) }), false);
+  assert.equal(check({ messages: [{ ...created, email: 'broken' }, governor] }), false);
+});

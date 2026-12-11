@@ -215,25 +215,6 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /**
-                 * @example {
-                 *       "messages": [
-                 *         {
-                 *           "id": "01KBVTHY000000000000000000",
-                 *           "v": 1,
-                 *           "at": 1796994000000,
-                 *           "rk": "synthetic-reader",
-                 *           "accountId": "86c50533-bef0-4312-83ef-dac359268003",
-                 *           "kind": "account.created",
-                 *           "email": "reader@example.test",
-                 *           "createdAt": 1796994000000,
-                 *           "plan": "free",
-                 *           "installHash": "synthetic-install",
-                 *           "netHash": null
-                 *         }
-                 *       ]
-                 *     }
-                 */
                 "application/json": {
                     messages: (components["schemas"]["account.created.schema"] | components["schemas"]["account.deleted.schema"] | components["schemas"]["account.state.schema"] | components["schemas"]["limit.hit.schema"] | components["schemas"]["abuse.flag.schema"] | components["schemas"]["usage.daily.schema"] | components["schemas"]["governor.daily.schema"])[];
                 };

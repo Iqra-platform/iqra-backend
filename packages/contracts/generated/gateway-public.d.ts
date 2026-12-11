@@ -633,6 +633,23 @@ export interface components {
             tags: string[];
             createdAt: number;
         };
+        PublicConfig: {
+            /** @constant */
+            schema: 1;
+            version: string;
+            values: {
+                [key: string]: boolean | number;
+            };
+            rules?: {
+                /** @enum {unknown} */
+                platform?: "web" | "android" | "desktop";
+                minAppVersion?: string;
+                maxAppVersion?: string;
+                values: {
+                    [key: string]: boolean | number;
+                };
+            }[];
+        };
     };
     responses: {
         /** @description bad_request */
@@ -2330,7 +2347,9 @@ export interface operations {
     getConfig: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2341,13 +2360,40 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
+                    /** @description Config entity tag */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    /**
+                     * @example {
+                     *       "schema": 1,
+                     *       "version": "2026-12-11.1",
+                     *       "values": {
+                     *         "sync.enabled": true,
+                     *         "readingSync.pageSettleMs": 1000
+                     *       },
+                     *       "rules": [
+                     *         {
+                     *           "platform": "android",
+                     *           "values": {
+                     *             "readingSync.activePollSec": 300
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PublicConfig"];
                 };
+            };
+            /** @description Configuration unchanged */
+            304: {
+                headers: {
+                    /** @description Config entity tag */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
