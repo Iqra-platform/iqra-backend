@@ -1,0 +1,12 @@
+{
+  "id": "01KBVTHY000000000000000000",
+  "kind": "abuse.flag",
+  "v": 1,
+  "at": 1796994000000,
+  "rk": "synthetic-reader",
+  "accountId": "86c50533-bef0-4312-83ef-dac359268003",
+  "rule": "repeat-limit",
+  "evidence": {
+    "hits": 3
+  }
+}

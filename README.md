@@ -30,3 +30,5 @@ The app repository contains the design, contracts under review and milestones. S
 - [Backend reading guide](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/system/backend-reading-guide.md)
 - [Implementation plan](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/plans/backend/README.md)
 - [E0.1 handoff](docs/work-in-progress/1-foundations/README.md)
+
+For API definitions, validation and loopback mocks, see the [contracts workspace](packages/contracts/README.md).

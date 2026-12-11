@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "governor.daily",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "kind": {
+      "const": "governor.daily"
+    },
+    "v": {
+      "const": 1
+    },
+    "at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "day": {
+      "type": "string",
+      "format": "date"
+    },
+    "shard": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 15
+    },
+    "driveUnits": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "egressBytes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "peakUnitsPerMin": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "deferMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "essentialMinutes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "v",
+    "at",
+    "day",
+    "shard",
+    "driveUnits",
+    "egressBytes",
+    "peakUnitsPerMin",
+    "deferMinutes",
+    "essentialMinutes"
+  ]
+}

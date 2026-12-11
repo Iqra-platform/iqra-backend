@@ -1,0 +1,12 @@
+{
+  "id": "01KBVTHY000000000000000000",
+  "kind": "governor.daily",
+  "v": 1,
+  "at": 1796994000000,
+  "shard": 4,
+  "driveUnits": 450,
+  "egressBytes": 512,
+  "peakUnitsPerMin": 15,
+  "deferMinutes": 0,
+  "essentialMinutes": 0
+}

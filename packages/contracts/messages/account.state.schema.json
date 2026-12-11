@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "account.state",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "kind": {
+      "const": "account.state"
+    },
+    "v": {
+      "const": 1
+    },
+    "at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "rk": {
+      "type": "string",
+      "minLength": 1
+    },
+    "accountId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "from": {
+      "type": "string",
+      "enum": [
+        "active",
+        "throttled",
+        "suspended",
+        "blocked",
+        "deleting"
+      ]
+    },
+    "to": {
+      "type": "string",
+      "enum": [
+        "active",
+        "throttled",
+        "suspended",
+        "blocked",
+        "deleting"
+      ]
+    },
+    "until": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "v",
+    "at",
+    "rk",
+    "accountId",
+    "from",
+    "to",
+    "until",
+    "reason"
+  ]
+}

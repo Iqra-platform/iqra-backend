@@ -1,0 +1,1539 @@
+openapi: 3.1.0
+info:
+  title: Iqra control plane administration
+  version: 0.1.0
+  description: Proposed for M0 review. See the backend contract review notes.
+security:
+- cloudflareAccess: []
+paths:
+  /admin/readers:
+    get:
+      operationId: searchReaders
+      summary: Find readers
+      parameters:
+      - in: query
+        name: q
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    email:
+                      anyOf:
+                      - type: string
+                        minLength: 1
+                      - type: 'null'
+                    createdAt:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    state:
+                      type: string
+                      enum:
+                      - active
+                      - throttled
+                      - suspended
+                      - blocked
+                      - deleting
+                    plan:
+                      type: string
+                      enum:
+                      - free
+                      - subscriber
+                  required:
+                  - id
+                  - email
+                  - createdAt
+                  - state
+                  - plan
+              example:
+              - id: 86c50533-bef0-4312-83ef-dac359268003
+                email: reader@example.test
+                createdAt: 1796994000000
+                state: active
+                plan: free
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/readers/{id}:
+    get:
+      operationId: getReader
+      summary: Read current and historical usage for one reader
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  account:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      email:
+                        anyOf:
+                        - type: string
+                          minLength: 1
+                        - type: 'null'
+                      createdAt:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      state:
+                        type: string
+                        enum:
+                        - active
+                        - throttled
+                        - suspended
+                        - blocked
+                        - deleting
+                      plan:
+                        type: string
+                        enum:
+                        - free
+                        - subscriber
+                    required:
+                    - id
+                    - email
+                    - createdAt
+                    - state
+                    - plan
+                  live:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      state:
+                        type: string
+                        enum:
+                        - active
+                        - throttled
+                        - suspended
+                        - blocked
+                        - deleting
+                      plan:
+                        type: string
+                        enum:
+                        - free
+                        - subscriber
+                      devices:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          properties:
+                            sid:
+                              type: string
+                              minLength: 1
+                            platform:
+                              type: string
+                              enum:
+                              - web
+                              - android
+                            lastUsedAt:
+                              type: integer
+                              minimum: 0
+                              maximum: 9007199254740991
+                          required:
+                          - sid
+                          - platform
+                          - lastUsedAt
+                      usageToday:
+                        type: object
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      usage7Days:
+                        type: object
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      usageMonth:
+                        type: object
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      recentEvents:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          properties:
+                            at:
+                              type: integer
+                              minimum: 0
+                              maximum: 9007199254740991
+                            kind:
+                              type: string
+                              minLength: 1
+                            reason:
+                              type: string
+                              minLength: 1
+                          required:
+                          - at
+                          - kind
+                    required:
+                    - state
+                    - plan
+                    - devices
+                    - usageToday
+                    - usage7Days
+                    - usageMonth
+                    - recentEvents
+                  daily:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        day:
+                          type: string
+                          format: date
+                        syncChecks:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        syncWrites:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        syncReads:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        syncConflicts:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        otherRequests:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        driveUnits:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        downCount:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        downBytes:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        restoreBytes:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        upCount:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        upBytes:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        calendarCalls:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        shardBytesUp:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                      required:
+                      - day
+                      - driveUnits
+                      - downBytes
+                  monthly:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        month:
+                          type: string
+                          format: date
+                        activeDays:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        counters:
+                          type: object
+                          additionalProperties:
+                            type: integer
+                            minimum: 0
+                            maximum: 9007199254740991
+                      required:
+                      - month
+                      - activeDays
+                      - counters
+                  thresholds:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        at:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        limit:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                        window:
+                          type: string
+                          enum:
+                          - minute
+                          - day
+                          - 7d
+                          - 30d
+                          - month
+                        pct:
+                          type: integer
+                          minimum: 1
+                          maximum: 100
+                        value:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        limitValue:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        blocked:
+                          type: boolean
+                      required:
+                      - at
+                      - limit
+                      - window
+                      - pct
+                      - value
+                      - limitValue
+                      - blocked
+                  history:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        at:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        state:
+                          type: string
+                          enum:
+                          - active
+                          - throttled
+                          - suspended
+                          - blocked
+                          - deleting
+                        reason:
+                          type: string
+                          minLength: 1
+                      required:
+                      - at
+                      - state
+                      - reason
+                required:
+                - account
+                - live
+                - daily
+                - monthly
+                - thresholds
+                - history
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /admin/readers/{id}/state:
+    post:
+      operationId: changeReaderState
+      summary: Suspend, block or unblock a reader
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                state:
+                  type: string
+                  enum:
+                  - active
+                  - suspended
+                  - blocked
+                until:
+                  anyOf:
+                  - type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  - type: 'null'
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - state
+              - reason
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/readers/{id}/limits:
+    put:
+      operationId: updateReaderLimits
+      summary: Set per-reader overrides
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                overrides:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                    - type: number
+                      minimum: 0
+                    - type: boolean
+                    - type: array
+                      items:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - overrides
+              - reason
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/readers/{id}/sessions/revoke:
+    post:
+      operationId: revokeReaderSessions
+      summary: Sign out a reader on every device
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - reason
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/top:
+    get:
+      operationId: getTopReaders
+      summary: List top consumers
+      parameters:
+      - in: query
+        name: day
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: metric
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    accountId:
+                      type: string
+                      format: uuid
+                    value:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                  required:
+                  - accountId
+                  - value
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/analytics/overview:
+    get:
+      operationId: analyticsOverview
+      summary: Read overview analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+          enum:
+          - free
+          - subscriber
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    periodStart:
+                      type: string
+                      format: date
+                    period:
+                      type: string
+                      enum:
+                      - day
+                      - month
+                    plan:
+                      type: string
+                      enum:
+                      - free
+                      - subscriber
+                    activeReaders:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    operations:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    driveUnits:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    egressBytes:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    estimatedCostUsd:
+                      type: number
+                      minimum: 0
+                  required:
+                  - periodStart
+                  - period
+                  - plan
+                  - activeReaders
+                  - operations
+                  - driveUnits
+                  - egressBytes
+                  - estimatedCostUsd
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/analytics/distribution:
+    get:
+      operationId: analyticsDistribution
+      summary: Read distribution analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+          enum:
+          - free
+          - subscriber
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    periodStart:
+                      type: string
+                      format: date
+                    period:
+                      type: string
+                      enum:
+                      - day
+                      - month
+                    plan:
+                      type: string
+                      enum:
+                      - free
+                      - subscriber
+                    metric:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    readers:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    total:
+                      type: number
+                    average:
+                      type: number
+                    p50:
+                      type: number
+                    p95:
+                      type: number
+                    p99:
+                      type: number
+                    max:
+                      type: number
+                  required:
+                  - periodStart
+                  - period
+                  - plan
+                  - metric
+                  - readers
+                  - total
+                  - average
+                  - p50
+                  - p95
+                  - p99
+                  - max
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/analytics/limits:
+    get:
+      operationId: analyticsLimits
+      summary: Read limits analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+          enum:
+          - free
+          - subscriber
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    periodStart:
+                      type: string
+                      format: date
+                    period:
+                      type: string
+                      enum:
+                      - day
+                      - month
+                    plan:
+                      type: string
+                      enum:
+                      - free
+                      - subscriber
+                    limit:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    activeReaders:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    readersAtOrAbove:
+                      type: object
+                      additionalProperties:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                    blockedRequests:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    readersBlocked:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                  required:
+                  - periodStart
+                  - period
+                  - plan
+                  - limit
+                  - activeReaders
+                  - readersAtOrAbove
+                  - blockedRequests
+                  - readersBlocked
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/analytics/operations:
+    get:
+      operationId: analyticsOperations
+      summary: Read operations analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+          enum:
+          - free
+          - subscriber
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    periodStart:
+                      type: string
+                      format: date
+                    period:
+                      type: string
+                      enum:
+                      - day
+                      - month
+                    plan:
+                      type: string
+                      enum:
+                      - free
+                      - subscriber
+                    operation:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    requests:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    driveUnits:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    bytes:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    estimatedCostUsd:
+                      type: number
+                      minimum: 0
+                  required:
+                  - periodStart
+                  - period
+                  - plan
+                  - operation
+                  - requests
+                  - driveUnits
+                  - bytes
+                  - estimatedCostUsd
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/analytics/outliers:
+    get:
+      operationId: analyticsOutliers
+      summary: Read outliers analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: plan
+        required: false
+        schema:
+          type: string
+          enum:
+          - free
+          - subscriber
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    day:
+                      type: string
+                      format: date
+                    plan:
+                      type: string
+                      enum:
+                      - free
+                      - subscriber
+                    accountId:
+                      type: string
+                      format: uuid
+                    metric:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    value:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    planP99:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    abuseCaseId:
+                      anyOf:
+                      - type: string
+                        format: uuid
+                      - type: 'null'
+                  required:
+                  - day
+                  - plan
+                  - accountId
+                  - metric
+                  - value
+                  - planP99
+                  - abuseCaseId
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/cost-rates:
+    get:
+      operationId: getCostRates
+      summary: List cost rates
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    metric:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    unitCostUsd:
+                      type: number
+                      minimum: 0
+                    effectiveFrom:
+                      type: string
+                      format: date
+                    source:
+                      type: string
+                      minLength: 1
+                  required:
+                  - metric
+                  - unitCostUsd
+                  - effectiveFrom
+                  - source
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+    put:
+      operationId: putCostRates
+      summary: Set audited cost rates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                rates:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      metric:
+                        type: string
+                        minLength: 1
+                        maxLength: 128
+                      unitCostUsd:
+                        type: number
+                        minimum: 0
+                      effectiveFrom:
+                        type: string
+                        format: date
+                      source:
+                        type: string
+                        minLength: 1
+                    required:
+                    - metric
+                    - unitCostUsd
+                    - effectiveFrom
+                    - source
+                  minItems: 1
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - rates
+              - reason
+            example:
+              rates:
+              - metric: drive_units
+                unitCostUsd: 0
+                effectiveFrom: '2026-12-11'
+                source: Standard Tier
+              reason: Publish initial rates
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/abuse-cases:
+    get:
+      operationId: listAbuseCases
+      summary: List abuse cases
+      parameters:
+      - in: query
+        name: state
+        required: false
+        schema:
+          type: string
+          enum:
+          - open
+          - actioned
+          - dismissed
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    accountId:
+                      type: string
+                      format: uuid
+                    state:
+                      type: string
+                      enum:
+                      - open
+                      - actioned
+                      - dismissed
+                    trigger:
+                      type: string
+                      minLength: 1
+                    notes:
+                      anyOf:
+                      - type: string
+                        minLength: 1
+                      - type: 'null'
+                    openedAt:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    closedAt:
+                      anyOf:
+                      - type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                      - type: 'null'
+                  required:
+                  - id
+                  - accountId
+                  - state
+                  - trigger
+                  - notes
+                  - openedAt
+                  - closedAt
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/abuse-cases/{id}:
+    patch:
+      operationId: updateAbuseCase
+      summary: Resolve or update an abuse case
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                state:
+                  type: string
+                  enum:
+                  - open
+                  - actioned
+                  - dismissed
+                notes:
+                  type: string
+                  minLength: 1
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - state
+              - reason
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  accountId:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum:
+                    - open
+                    - actioned
+                    - dismissed
+                  trigger:
+                    type: string
+                    minLength: 1
+                  notes:
+                    anyOf:
+                    - type: string
+                      minLength: 1
+                    - type: 'null'
+                  openedAt:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  closedAt:
+                    anyOf:
+                    - type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                    - type: 'null'
+                required:
+                - id
+                - accountId
+                - state
+                - trigger
+                - notes
+                - openedAt
+                - closedAt
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/switches:
+    get:
+      operationId: getSwitches
+      summary: Read active server switches and limits
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  switches:
+                    type: object
+                    additionalProperties:
+                      type: boolean
+                  limits:
+                    type: object
+                    additionalProperties: false
+                    properties:
+                      free:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: number
+                            minimum: 0
+                          - type: boolean
+                          - type: array
+                            items:
+                              type: integer
+                              minimum: 0
+                              maximum: 9007199254740991
+                      subscriber:
+                        type: object
+                        additionalProperties:
+                          anyOf:
+                          - type: number
+                            minimum: 0
+                          - type: boolean
+                          - type: array
+                            items:
+                              type: integer
+                              minimum: 0
+                              maximum: 9007199254740991
+                    required:
+                    - free
+                    - subscriber
+                required:
+                - switches
+                - limits
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+    put:
+      operationId: updateSwitches
+      summary: Set audited server switches and limits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                switches:
+                  type: object
+                  additionalProperties:
+                    type: boolean
+                limits:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    free:
+                      type: object
+                      additionalProperties:
+                        anyOf:
+                        - type: number
+                          minimum: 0
+                        - type: boolean
+                        - type: array
+                          items:
+                            type: integer
+                            minimum: 0
+                            maximum: 9007199254740991
+                    subscriber:
+                      type: object
+                      additionalProperties:
+                        anyOf:
+                        - type: number
+                          minimum: 0
+                        - type: boolean
+                        - type: array
+                          items:
+                            type: integer
+                            minimum: 0
+                            maximum: 9007199254740991
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+              required:
+              - reason
+      responses:
+        '204':
+          description: Operation completed
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+  /admin/audit:
+    get:
+      operationId: getAudit
+      summary: Read audit records
+      parameters:
+      - in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: targetId
+        required: false
+        schema:
+          type: string
+          minLength: 1
+      - in: query
+        name: cursor
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 4096
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        at:
+                          type: integer
+                          minimum: 0
+                          maximum: 9007199254740991
+                        actor:
+                          type: string
+                          minLength: 1
+                        action:
+                          type: string
+                          minLength: 1
+                        targetType:
+                          type: string
+                          minLength: 1
+                        targetId:
+                          type: string
+                          minLength: 1
+                        reason:
+                          type: string
+                          minLength: 1
+                        before:
+                          anyOf:
+                          - type: object
+                            additionalProperties: true
+                          - type: 'null'
+                        after:
+                          anyOf:
+                          - type: object
+                            additionalProperties: true
+                          - type: 'null'
+                      required:
+                      - id
+                      - at
+                      - actor
+                      - action
+                      - targetType
+                      - targetId
+                      - reason
+                      - before
+                      - after
+                  nextCursor:
+                    anyOf:
+                    - type: string
+                      minLength: 1
+                      maxLength: 4096
+                    - type: 'null'
+                required:
+                - items
+                - nextCursor
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+components:
+  securitySchemes:
+    cloudflareAccess:
+      type: apiKey
+      in: header
+      name: Cf-Access-Jwt-Assertion
+      description: Cloudflare Access assertion. The control plane also authorizes
+        the admin role.
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - bad_request
+          - token_expired
+          - session_revoked
+          - reauth_required
+          - scope_required
+          - account_suspended
+          - csrf_failed
+          - feature_disabled
+          - not_found
+          - consent_required
+          - conflict
+          - shard_locked
+          - reset_required
+          - too_large
+          - range_not_satisfiable
+          - rate_limited
+          - google_error
+          - busy
+        message:
+          type: string
+          minLength: 1
+        retryAfterSec:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        limit:
+          type: string
+          minLength: 1
+        rev:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        until:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          - type: 'null'
+        reasonCode:
+          type: string
+          minLength: 1
+      required:
+      - error
+      - message
+  responses:
+    Error400:
+      description: bad_request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error401:
+      description: token_expired, session_revoked, reauth_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error403:
+      description: scope_required, account_suspended, csrf_failed, feature_disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error404:
+      description: not_found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error503:
+      description: busy
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+servers:
+- url: /

@@ -1,0 +1,185 @@
+openapi: 3.1.0
+info:
+  title: Iqra control plane ingest API
+  version: 0.1.0
+  description: Proposed for M0 review. See the backend contract review notes.
+security:
+- iqraSignature: []
+  iqraKeyId: []
+paths:
+  /internal/ingest:
+    post:
+      operationId: ingestEvents
+      summary: Accept an idempotent batch of Gateway events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                messages:
+                  type: array
+                  items:
+                    oneOf:
+                    - $ref: ../messages/account.created.schema.json
+                    - $ref: ../messages/account.deleted.schema.json
+                    - $ref: ../messages/account.state.schema.json
+                    - $ref: ../messages/limit.hit.schema.json
+                    - $ref: ../messages/abuse.flag.schema.json
+                    - $ref: ../messages/usage.daily.schema.json
+                    - $ref: ../messages/governor.daily.schema.json
+                  minItems: 1
+                  maxItems: 100
+              required:
+              - messages
+            example:
+              messages:
+              - id: 01KBVTHY000000000000000000
+                v: 1
+                at: 1796994000000
+                rk: synthetic-reader
+                accountId: 86c50533-bef0-4312-83ef-dac359268003
+                kind: account.created
+                email: reader@example.test
+                createdAt: 1796994000000
+                plan: free
+                installHash: synthetic-install
+                netHash: null
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  accepted:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  duplicates:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                required:
+                - accepted
+                - duplicates
+              example:
+                accepted: 1
+                duplicates: 0
+        '400':
+          description: Valid siblings are kept. Invalid indices identify dead-letter
+            messages, with zero-based indices.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    const: bad_request
+                  message:
+                    type: string
+                    minLength: 1
+                  invalidIndices:
+                    type: array
+                    items:
+                      type: integer
+                      minimum: 0
+                      maximum: 9007199254740991
+                required:
+                - error
+                - message
+              example:
+                error: bad_request
+                message: Invalid messages
+                invalidIndices:
+                - 0
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+components:
+  securitySchemes:
+    iqraSignature:
+      type: apiKey
+      in: header
+      name: Iqra-Signature
+      description: t=<unix>,v1=<hex HMAC-SHA-256(key, timestamp + LF + METHOD + LF
+        + path + LF + hex(SHA-256(raw request body)))>. Maximum signed timestamp skew
+        is 300 seconds.
+    iqraKeyId:
+      type: apiKey
+      in: header
+      name: Iqra-Key-Id
+      description: Identifies the service key used for Iqra-Signature.
+  schemas:
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - bad_request
+          - token_expired
+          - session_revoked
+          - reauth_required
+          - scope_required
+          - account_suspended
+          - csrf_failed
+          - feature_disabled
+          - not_found
+          - consent_required
+          - conflict
+          - shard_locked
+          - reset_required
+          - too_large
+          - range_not_satisfiable
+          - rate_limited
+          - google_error
+          - busy
+        message:
+          type: string
+          minLength: 1
+        retryAfterSec:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        limit:
+          type: string
+          minLength: 1
+        rev:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        until:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          - type: 'null'
+        reasonCode:
+          type: string
+          minLength: 1
+      required:
+      - error
+      - message
+  responses:
+    Error401:
+      description: token_expired, session_revoked, reauth_required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error403:
+      description: scope_required, account_suspended, csrf_failed, feature_disabled
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+servers:
+- url: /
