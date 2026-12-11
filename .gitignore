@@ -8,3 +8,4 @@ build/
 .gradle/
 .idea/
 *.log
+gateway/worker-configuration.d.ts

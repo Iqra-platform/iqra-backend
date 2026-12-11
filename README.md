@@ -1,22 +1,32 @@
 # Iqra backend
 
-Server side of Iqra. Nothing is implemented yet: the design is under owner review, and a proof of concept comes first.
+The Drive Gateway runs on Cloudflare Workers. The control plane uses Spring Boot on Java 21 and PostgreSQL. E0.1 provides the local foundation for both services.
 
-| Part | Runs on | Job |
-| --- | --- | --- |
-| **Drive Gateway** | Cloudflare Workers + one SQLite-backed Durable Object per reader (the reader ledger) | Holds Google tokens on the server, proxies every Drive call, counts and limits each reader's use, blocks abuse. |
-| **Control plane** | Spring Boot on Cloud Run + Neon Postgres | Accounts, plans and entitlements, admin console API, audit log, daily usage summaries. Never on the per-request path. |
+## Start locally
 
-## Design (single source of truth)
+Use Node.js 24 and a JDK 21 installation. Docker is required to run the PostgreSQL integration test. The Spring context and Worker tests run independently of Docker.
 
-The design lives in the app repository's knowledge base, so every feature and every working session reads the same pages:
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run dev -w gateway
+```
 
-- [Knowledge base home](https://github.com/Iqra-platform/Iqra/blob/develop/docs/README.md)
-- [Drive Gateway](https://github.com/Iqra-platform/Iqra/blob/develop/docs/features/drive-gateway/README.md)
-- [Accounts and sessions](https://github.com/Iqra-platform/Iqra/blob/develop/docs/features/accounts/README.md)
-- [Control plane](https://github.com/Iqra-platform/Iqra/blob/develop/docs/features/control-plane/README.md)
-- [ADR: Drive Gateway](https://github.com/Iqra-platform/Iqra/blob/develop/docs/system/decisions/adr-drive-gateway.md)
-- [Backend guidelines](https://github.com/Iqra-platform/Iqra/blob/develop/docs/system/backend-guidelines.md)
-- [Cost model and billing protection](https://github.com/Iqra-platform/Iqra/blob/develop/docs/system/cost-model-and-billing-protection.md)
+In a second terminal, call `curl http://localhost:8787/v1/health`. A running Gateway returns `{"ok":true}`.
 
-Change the design there first, then the code here.
+```sh
+cd control-plane
+./gradlew test
+```
+
+On Windows PowerShell, use `.\gradlew.bat test`. Without Docker, Testcontainers skips the PostgreSQL harness. CI requires Docker and runs the harness.
+
+## Design
+
+The app repository contains the design, contracts under review and milestones. Start with the backend reading guide and implementation plan in the reader-sync design PR. The current task is tracked in the E0.1 handoff.
+
+- [Backend reading guide](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/system/backend-reading-guide.md)
+- [Implementation plan](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/plans/backend/README.md)
+- [E0.1 handoff](docs/work-in-progress/1-foundations/README.md)
