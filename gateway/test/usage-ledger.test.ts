@@ -1,0 +1,208 @@
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
+import { base64url } from 'jose';
+import { expect, it, vi } from 'vitest';
+import { limits, type LimitKey } from '@iqra/contracts/limits';
+import { fromNamespace } from '../src/adapters/cloudflare/ledger/session-ledger';
+import { SqliteUsage } from '../src/adapters/cloudflare/ledger/usage-repository';
+import type { CostedOp, Ctx } from '../src/core/types';
+import { dayMs, utcDay } from '../src/core/usage';
+
+const download = (bytes: number, driveUnits = 200): CostedOp => ({ kind: 'book.download', estimate: { driveUnits, bytes } });
+const restore = (bytes: number): CostedOp => ({ kind: 'book.restore', estimate: { driveUnits: 100, bytes } });
+
+async function fixture() {
+  const rk = base64url.encode(crypto.getRandomValues(new Uint8Array(16)));
+  const stub = env.READER_LEDGER.getByName(rk);
+  const ledger = fromNamespace(env.READER_LEDGER);
+  async function signIn(installId: string) {
+    const result = await ledger.signIn(rk, {
+      profile: { id: crypto.randomUUID(), email: 'reader@example.test' },
+      device: { installId, platform: 'web' }, installHash: 'synthetic', netHash: null,
+      grant: { refreshEnc: base64url.encode('synthetic'), keyVersion: 1, scopes: 'drive.file', status: 'ok' },
+    });
+    return {
+      ctx: { sid: result.sid, installId, requestId: crypto.randomUUID(), limitsVersion: 1, now: Date.now() } satisfies Ctx,
+      session: { sid: result.sid, iid: installId, sub: result.accountId },
+    };
+  }
+  return { rk, ledger, stub, a: await signIn('device-a'), signIn };
+}
+
+it('stores the estimate before a Drive callback and settles it once across eviction', async () => {
+  const { rk, ledger, stub, a, signIn } = await fixture();
+  const b = await signIn('device-b');
+  const settings = await ledger.me(rk, a.session);
+  expect(settings.usageToday).toMatchObject({ downBytes: 0, otherRequests: 1 });
+  await ledger.countSyncCheck(rk, a.ctx);
+  const held = await ledger.reserve(rk, a.ctx, download(1000));
+  expect(held.estimate).toEqual({ driveUnits: 200, bytes: 1000 });
+  await evictDurableObject(stub);
+  const drive = vi.fn(async () => {
+    expect((await ledger.me(rk, a.session)).usageToday).toMatchObject({
+      driveUnits: 200, downBytes: 1000, downCount: 1, syncChecks: 1, otherRequests: 2,
+    });
+    return { driveUnits: 100, bytes: 240 };
+  });
+  const anotherReader = await fixture();
+  expect((await anotherReader.ledger.me(anotherReader.rk, anotherReader.a.session)).usageToday.downBytes).toBe(0);
+  await expect(ledger.commit(rk, b.ctx, held.resId, { driveUnits: 0, bytes: 1 }))
+    .rejects.toMatchObject({ detail: { code: 'not_found' } });
+  await ledger.commit(rk, a.ctx, held.resId, await drive());
+  await evictDurableObject(stub);
+  await ledger.commit(rk, a.ctx, held.resId, { driveUnits: 0, bytes: 0 });
+  const final = await ledger.me(rk, a.session);
+  expect(final.usageToday).toMatchObject({ driveUnits: 100, downBytes: 240, downCount: 1 });
+  expect(final.usageMonth).toMatchObject({ driveUnits: 100, downBytes: 240 });
+});
+
+it('does not call Drive or change the usage row when a limit or authorization denies a reservation', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('books.down.bytesPerDay','900','test','test',0)",
+    );
+  });
+  const drive = vi.fn();
+  const attempt = async () => {
+    await ledger.reserve(rk, a.ctx, download(1000));
+    drive();
+  };
+  await expect(attempt()).rejects.toMatchObject({ detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' } });
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("UPDATE account SET state = 'suspended', state_reason = 'test'");
+  });
+  await expect(attempt()).rejects.toMatchObject({ detail: { code: 'account_suspended' } });
+  await ledger.signOut(rk, a.session, false);
+  await expect(attempt()).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+  expect(drive).not.toHaveBeenCalled();
+  expect(await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql.exec('SELECT COUNT(*) AS used FROM usage_day').one())).toEqual({ used: 0 });
+});
+
+it('serializes competing reservations across devices without exceeding the available balance', async () => {
+  const { rk, ledger, stub, a, signIn } = await fixture();
+  const b = await signIn('device-b');
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('drive.unitsPerDay','300','test','test',0)",
+    );
+  });
+  const results = await Promise.allSettled([
+    ledger.reserve(rk, a.ctx, download(50)), ledger.reserve(rk, b.ctx, download(50)),
+  ]);
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find(result => result.status === 'rejected')).toMatchObject({
+    reason: { detail: { code: 'rate_limited', limit: 'drive.unitsPerDay' } },
+  });
+  expect((await ledger.me(rk, a.session)).usageToday).toMatchObject({ driveUnits: 200, downBytes: 50 });
+});
+
+it('preserves quota bounds across mixed settlements, clamped values, retries and restarts', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  let minimum = 0;
+  let maximum = 0;
+  for (let i = 1; i <= 12; i++) {
+    const estimate = i * 100;
+    const held = await ledger.reserve(rk, a.ctx, download(estimate, 100));
+    maximum += estimate;
+    if (i % 4 === 0) {
+      await evictDurableObject(stub);
+      minimum += estimate;
+    } else {
+      const bytes = i % 3 === 0 ? estimate + 50 : i * 10;
+      const billed = Math.min(bytes, estimate);
+      const actual = { driveUnits: 80, bytes };
+      await ledger.commit(rk, a.ctx, held.resId, actual);
+      await ledger.commit(rk, a.ctx, held.resId, { driveUnits: 0, bytes: 0 });
+      minimum += billed;
+    }
+    const total = (await ledger.me(rk, a.session)).usageToday.downBytes;
+    expect(total).toBeGreaterThanOrEqual(minimum);
+    expect(total).toBeLessThanOrEqual(maximum);
+  }
+  expect((await ledger.me(rk, a.session)).usageToday.downBytes).toBe(minimum);
+});
+
+it('checks UTC minute and rolling days, and applies late settlement to the original day and restore window', async () => {
+  const { stub } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    const usage = new SqliteUsage(state.storage.sql);
+    const now = Date.UTC(2026, 0, 8, 12);
+    const limit = (key: LimitKey) => ({
+      'books.down.bytesPer7Days': 100, 'books.restore.bytesPer30Days': 500, 'sync.writes.perMinute': 1,
+    } as Partial<Record<LimitKey, number>>)[key] ?? Number(limits[key].defaults.free);
+    const tx = <T>(fn: () => T) => state.storage.transactionSync(fn);
+    tx(() => usage.seed([
+      { day: '2026-01-01', driveUnits: 1, downBytes: 90 },
+      { day: '2026-01-02', driveUnits: 1, downBytes: 45 },
+      { day: '2026-01-04', driveUnits: 1, downBytes: 30 },
+      { day: '2026-01-08', driveUnits: 1, downBytes: 10 },
+    ]));
+    expect(() => tx(() => usage.reserve(download(70), 'device', now, limit))).toThrow(expect.objectContaining({
+      detail: { code: 'rate_limited', limit: 'books.down.bytesPer7Days', retryAfterSec: 216_000 },
+    }));
+    expect(usage.view(now, new Map()).month.downBytes).toBe(175);
+    const write = { kind: 'shard.write', estimate: { driveUnits: 50, bytes: 200 } } satisfies CostedOp;
+    const earlier = tx(() => usage.reserve(write, 'device', now, limit));
+    expect(() => tx(() => usage.reserve(write, 'device', now + 59_999, limit))).toThrow(expect.objectContaining({
+      detail: { code: 'rate_limited', limit: 'sync.writes.perMinute', retryAfterSec: 1 },
+    }));
+    tx(() => usage.reserve(write, 'device', now + 60_000, limit));
+    tx(() => usage.commit(earlier.resId, 'device', { driveUnits: 10, bytes: 20 }));
+    expect(state.storage.sql.exec('SELECT minute_units FROM usage_day WHERE day = ?', utcDay(now)).one())
+      .toEqual({ minute_units: 50 });
+
+    const held = tx(() => usage.reserve(restore(400), 'device', now, limit));
+    tx(() => usage.reserve(restore(450), 'other-device', now, limit));
+    expect(() => tx(() => usage.reserve(restore(110), 'device', now, limit))).toThrow(expect.objectContaining({
+      detail: { code: 'rate_limited', limit: 'books.restore.bytesPer30Days', retryAfterSec: 30 * dayMs / 1000 },
+    }));
+    tx(() => usage.reserve(restore(450), 'device', now + 30 * dayMs, limit));
+    tx(() => usage.commit(held.resId, 'device', { driveUnits: 30, bytes: 200 }));
+    expect(usage.view(now, new Map()).today.restoreBytes).toBe(650);
+    expect(usage.view(now + 30 * dayMs, new Map()).today.restoreBytes).toBe(450);
+    expect(state.storage.sql.exec("SELECT bytes_used FROM restore_grants WHERE install_id = 'device'").one())
+      .toEqual({ bytes_used: 450 });
+    const pruned = tx(() => usage.reserve(download(1), 'device', now, limit));
+    state.storage.sql.exec('DELETE FROM usage_day WHERE day = ?', utcDay(now));
+    tx(() => usage.commit(pruned.resId, 'device', { driveUnits: 0, bytes: 0 }));
+    expect(usage.view(now, new Map()).today.restoreBytes).toBe(0);
+  });
+});
+
+it('rolls back an incomplete reserve and leaves buffered counters available to retry', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await ledger.countSyncCheck(rk, a.ctx);
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(`
+      CREATE TRIGGER simulate_reservation_failure BEFORE INSERT ON usage_reservations BEGIN
+        SELECT RAISE(ABORT, 'synthetic failure');
+      END;
+    `);
+  });
+  await expect(ledger.reserve(rk, a.ctx, download(1000))).rejects.toThrow('synthetic failure');
+  await runInDurableObject(stub, (_instance, state) => {
+    expect(state.storage.sql.exec('SELECT COUNT(*) AS used FROM usage_day').one()).toEqual({ used: 0 });
+    state.storage.sql.exec('DROP TRIGGER simulate_reservation_failure');
+  });
+  await ledger.reserve(rk, a.ctx, download(1000));
+  expect((await ledger.me(rk, a.session)).usageToday).toMatchObject({ downBytes: 1000, syncChecks: 1 });
+});
+
+it('adds the usage tables to an existing Ledger and preserves recovered floors on settlement', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec('DROP TABLE usage_reservations; DROP TABLE usage_seed_floors');
+    state.storage.sql.exec('INSERT INTO usage_day (day, down_bytes) VALUES (?, 20)', utcDay(Date.now()));
+  });
+  await evictDurableObject(stub);
+  expect((await ledger.me(rk, a.session)).usageToday.downBytes).toBe(20);
+  const held = await ledger.reserve(rk, a.ctx, download(1000));
+  const day = held.resId.slice(0, 10);
+  await stub.seedUsage([{ day, driveUnits: 0, downBytes: 800 }]);
+  await ledger.commit(rk, a.ctx, held.resId, { driveUnits: 100, bytes: 100 });
+  expect((await ledger.me(rk, a.session)).usageToday.downBytes).toBe(800);
+  expect(await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql.exec('SELECT version FROM schema_version').one())).toEqual({ version: 2 });
+});

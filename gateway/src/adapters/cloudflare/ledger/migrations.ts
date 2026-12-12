@@ -116,5 +116,24 @@ export function migrate(storage: DurableObjectStorage) {
       sql.exec('ALTER TABLE account ADD COLUMN picture TEXT');
       sql.exec('INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, 2)');
     }
+    // Additive usage schema. Older Gateway builds can still open this Reader Ledger.
+    sql.exec(`
+        CREATE TABLE IF NOT EXISTS usage_reservations (
+          id TEXT PRIMARY KEY,
+          day TEXT NOT NULL REFERENCES usage_day(day) ON DELETE CASCADE,
+          minute INTEGER NOT NULL,
+          install_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          est_units INTEGER NOT NULL CHECK (est_units >= 0),
+          est_bytes INTEGER NOT NULL CHECK (est_bytes >= 0),
+          restore_start INTEGER,
+          settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1))
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS usage_reservations_by_day ON usage_reservations(day);
+        CREATE TABLE IF NOT EXISTS usage_seed_floors (
+          day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
+          counters TEXT NOT NULL
+        ) WITHOUT ROWID;
+    `);
   });
 }

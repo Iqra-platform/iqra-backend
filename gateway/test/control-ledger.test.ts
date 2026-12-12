@@ -12,13 +12,13 @@ const at = Date.UTC(2026, 11, 12);
 const syntheticKey = new Uint8Array(32).fill(17);
 const encoder = new TextEncoder();
 
-async function signed(body: string, clock = at, transmitted = body, keyId = 'v1') {
+async function signed(body: string, clock = at, transmitted = body, keyId = 'v1', target = endpoint) {
   const timestamp = String(Math.floor(clock / 1000));
   const key = await crypto.subtle.importKey('raw', syntheticKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(body));
-  const canonical = [timestamp, 'PUT', '/internal/switches', hex(digest)].join('\n');
+  const canonical = [timestamp, 'PUT', new URL(target).pathname, hex(digest)].join('\n');
   const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(canonical));
-  return new Request(endpoint, {
+  return new Request(target, {
     method: 'PUT', body: transmitted,
     headers: {
       'Content-Type': 'application/json',
@@ -27,6 +27,27 @@ async function signed(body: string, clock = at, transmitted = body, keyId = 'v1'
     },
   });
 }
+
+it('seeds only the signed reader and keeps recovered counters when a report is retried', async () => {
+  const now = Date.now();
+  const day = new Date(now).toISOString().slice(0, 10);
+  const rk = 'H'.repeat(22);
+  const target = new URL('/internal/readers/' + rk + '/usage-seed', endpoint).href;
+  const config = { READER_LEDGER: env.READER_LEDGER, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+  const payload = JSON.stringify({ days: [{ day, driveUnits: 912, downBytes: 144, syncReads: 4 }] });
+  const invalid = JSON.stringify({ days: [{ day: '2026-02-31', driveUnits: 0, downBytes: 0 }] });
+  expect((await worker.fetch(await signed(invalid, now, invalid, 'v1', target), config)).status).toBe(400);
+  const wrongPath = await signed(payload, now, payload, 'v1', new URL('/internal/readers/' + 'I'.repeat(22) + '/usage-seed', endpoint).href);
+  expect((await worker.fetch(new Request(target, { method: 'PUT', body: payload, headers: wrongPath.headers }), config)).status).toBe(401);
+  expect((await worker.fetch(await signed(payload, now, payload, 'v1', target), config)).status).toBe(204);
+  expect((await worker.fetch(await signed(payload, now, payload, 'v1', target), config)).status).toBe(204);
+  const older = JSON.stringify({ days: [{ day, driveUnits: 300, downBytes: 100 }] });
+  expect((await worker.fetch(await signed(older, now, older, 'v1', target), config)).status).toBe(204);
+  const recovered = env.READER_LEDGER.getByName(rk);
+  expect(await runInDurableObject(recovered, (_instance, state) =>
+    state.storage.sql.exec('SELECT drive_units, down_bytes, sync_reads FROM usage_day WHERE day = ?', day).one()))
+    .toEqual({ drive_units: 912, down_bytes: 144, sync_reads: 4 });
+});
 
 function hex(buffer: ArrayBuffer) {
   return Array.from(new Uint8Array(buffer), n => n.toString(16).padStart(2, '0')).join('');
