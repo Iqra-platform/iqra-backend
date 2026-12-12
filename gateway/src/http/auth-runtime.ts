@@ -1,0 +1,79 @@
+import { base64url, importPKCS8, importSPKI } from 'jose';
+import type { ReaderLedger } from '../adapters/cloudflare/ledger/reader-ledger';
+import { fromNamespace } from '../adapters/cloudflare/ledger/session-ledger';
+import { AccessJwt } from '../adapters/crypto/access-jwt';
+import { WebCrypto } from '../adapters/crypto/web-crypto';
+import { GoogleOAuth } from '../adapters/google/oauth';
+import { GoogleSignIn } from '../core/auth/google-sign-in';
+import { AuthHttp } from './auth';
+
+export type AuthEnv = {
+  READER_LEDGER?: DurableObjectNamespace<ReaderLedger>;
+  AUTH_ENABLED?: string;
+  AUTH_WEB_ORIGINS?: string;
+  AUTH_ANDROID_REDIRECT_URIS?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  ROUTING_SECRET?: string;
+  TOKEN_KEY_v1?: string;
+  JWT_ED25519_v1?: string;
+  JWT_ED25519_PUBLIC_KEYS?: string;
+  AUTH_JWT_ISSUER?: string;
+  AUTH_JWT_AUDIENCE?: string;
+};
+
+export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
+  if (env.AUTH_ENABLED !== 'true') return null;
+  const namespace = env.READER_LEDGER;
+  if (!namespace) throw new Error('Missing Reader Ledger binding');
+  const web = list(required(env.AUTH_WEB_ORIGINS));
+  for (const entry of web) {
+    const url = new URL(entry);
+    if (url.protocol !== 'https:' || url.origin !== entry) throw new Error('Invalid Auth origin');
+  }
+  const publicKeys: unknown = JSON.parse(required(env.JWT_ED25519_PUBLIC_KEYS));
+  if (!publicKeys || typeof publicKeys !== 'object' || Array.isArray(publicKeys)) throw new Error('Invalid Iqra public keys');
+  const keyEntries = Object.entries(publicKeys);
+  if (!keyEntries.some(([kid]) => kid === 'v1')) throw new Error('Missing active Iqra public key');
+  const [privateKey, verification, routingKey, grantKey] = await Promise.all([
+    importPKCS8(required(env.JWT_ED25519_v1), 'Ed25519'),
+    Promise.all(keyEntries.map(async ([kid, pem]) => {
+      if (typeof pem !== 'string') throw new Error('Invalid Iqra public key');
+      return [kid, await importSPKI(pem, 'Ed25519')] as const;
+    })),
+    crypto.subtle.importKey('raw', secretBytes(env.ROUTING_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+    crypto.subtle.importKey('raw', secretBytes(env.TOKEN_KEY_v1), 'AES-GCM', false, ['encrypt', 'decrypt']),
+  ]);
+
+  const ledger = fromNamespace(namespace);
+  const oauth = new GoogleOAuth({
+    clientId: required(env.GOOGLE_CLIENT_ID), clientSecret: required(env.GOOGLE_CLIENT_SECRET),
+  }, googleFetch);
+  const jwt = new AccessJwt({
+    issuer: required(env.AUTH_JWT_ISSUER), audience: required(env.AUTH_JWT_AUDIENCE),
+    signing: { kid: 'v1', key: privateKey }, verification: new Map(verification),
+  });
+  const google = new GoogleSignIn({
+    oauth, ledger, routingKey, newAccountId: () => crypto.randomUUID(),
+    grantCrypto: new WebCrypto(new Map([[1, grantKey]])), grantKeyVersion: 1,
+    redirectUris: { web, android: env.AUTH_ANDROID_REDIRECT_URIS ? list(env.AUTH_ANDROID_REDIRECT_URIS) : [] },
+  });
+  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web) });
+}
+
+function list(value: string) {
+  const entries = value.split(',').map(entry => entry.trim()).filter(Boolean);
+  if (!entries.length) throw new Error('Empty authentication allowlist');
+  return entries;
+}
+
+function required(value: string | undefined) {
+  if (!value) throw new Error('Missing authentication configuration');
+  return value;
+}
+
+function secretBytes(value: string | undefined) {
+  const bytes = base64url.decode(required(value));
+  if (bytes.length !== 32) throw new Error('Invalid authentication key length');
+  return Uint8Array.from(bytes);
+}

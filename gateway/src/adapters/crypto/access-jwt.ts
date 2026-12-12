@@ -20,10 +20,10 @@ type Config = {
 export class AccessJwt {
   constructor(private readonly config: Config, private readonly now: () => number = Date.now) {}
 
-  async issue(identity: SessionIdentity, ttlSeconds: number = accessTtl.defaults.free) {
+  async issue(identity: SessionIdentity, ttlSeconds: number = accessTtl.defaults.free, issuedAt = this.now()) {
     if (!isSessionIdentity(identity) || !Number.isSafeInteger(ttlSeconds)
       || ttlSeconds < accessTtl.min || ttlSeconds > accessTtl.max) throw new Error('Invalid access token claims');
-    const iat = Math.floor(this.now() / 1000);
+    const iat = Math.floor(issuedAt / 1000);
     const exp = iat + ttlSeconds;
     const { sub, rk, sid, iid, plan } = identity;
     return new SignJWT({ rk, sid, iid, plan })

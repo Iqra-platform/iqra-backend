@@ -1,13 +1,15 @@
 import type { operations } from '@iqra/contracts/gateway-public';
 import type { LedgerClient } from '../../ports/ledger-client';
 import type { Crypto, GoogleIdentityVerifier, OAuthClient } from '../../ports/services';
-import { LedgerFailure, type GoogleGrant } from '../types';
+import { LedgerFailure, type GoogleGrant, type SignInResult } from '../types';
 
 type Request = operations['signIn']['requestBody']['content']['application/json'];
 
-type Dependencies = {
+type LedgerSignIn = LedgerClient['signIn'];
+
+type Dependencies<Result extends SignInResult> = {
   oauth: Pick<OAuthClient, 'exchange'> & GoogleIdentityVerifier;
-  ledger: Pick<LedgerClient, 'signIn'>;
+  ledger: { signIn(...args: Parameters<LedgerSignIn>): Promise<Result> };
   grantCrypto: Pick<Crypto, 'seal'>;
   routingKey: CryptoKey;
   grantKeyVersion: number;
@@ -17,8 +19,8 @@ type Dependencies = {
 
 const encoder = new TextEncoder();
 
-export class GoogleSignIn {
-  constructor(private readonly deps: Dependencies) {}
+export class GoogleSignIn<Result extends SignInResult = SignInResult> {
+  constructor(private readonly deps: Dependencies<Result>) {}
 
   async execute(input: Request, installId: string, networkKey: string | null) {
     const { oauth, ledger, grantCrypto, routingKey, grantKeyVersion, redirectUris, newAccountId } = this.deps;
@@ -43,7 +45,7 @@ export class GoogleSignIn {
     const profile = { id: newAccountId(), email, name, picture };
     const session = await ledger.signIn(rk, {
       profile,
-      device: { installId, platform: input.platform },
+      device: { installId, platform: input.platform, appVersion: input.appVersion },
       grant,
       installHash,
       netHash,
