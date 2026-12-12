@@ -37,3 +37,8 @@ jobs:
       - uses: gradle/actions/wrapper-validation@v4
       - run: docker info
       - run: ./gradlew test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: postgres-schema
+          path: control-plane/build/reports/db/postgres-schema.sql
+          if-no-files-found: error
