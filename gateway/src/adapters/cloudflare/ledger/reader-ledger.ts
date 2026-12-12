@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { base64url } from 'jose';
 import { limits, type LimitKey } from '@iqra/contracts/limits';
 import { featureError, resolveLimit, type ControlSnapshot, type SwitchKey } from '../../../core/control';
+import { isBudgetKey, protectionExpired, type BudgetObservation } from '../../../core/protection';
 import {
   LedgerFailure, type AccountState, type Actual, type CostedOp, type Ctx, type DeviceInfo,
   type GatewayEvent, type MeView, type Plan, type Reservation, type SignInInput,
@@ -13,7 +14,8 @@ import { cachedControl } from '../control/cached-control';
 import type { Control } from '../control/control-object';
 import { migrate } from './migrations';
 import type { LedgerReply, SessionReference, SessionResult } from './session-ledger';
-import { SqliteUsage } from './usage-repository';
+import { BudgetLimitFailure, SqliteUsage } from './usage-repository';
+import { SqliteProtection } from './protection-repository';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -22,6 +24,7 @@ const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 type Account = {
   account_id: string; rk: string; email: string; name: string | null; picture: string | null;
   plan: Plan; state: AccountState; state_until: number | null; state_reason: string | null;
+  ladder_hour: number | null; ladder_events: number; flagged_at: number | null;
 };
 
 type Session = {
@@ -40,6 +43,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly recent = new Map<string, Retry>();
   private readonly settings = cachedControl(this.env.CONTROL);
   private readonly usage = new SqliteUsage(this.sql);
+  private readonly protection = new SqliteProtection(this.sql, now => this.eventId(now));
   private readonly freeRequests = new Map<string, UsageDeltas>();
   private syncChecks = { minute: -1, count: 0 };
 
@@ -80,7 +84,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
       const account = this.account()!;
       if (!current) {
-        const id = encode32(this.crypto.randomBytes(10), 26, BigInt(now));
+        const id = this.eventId(now);
         const event: GatewayEvent = {
           id, v: 1, kind: 'account.created', at: now, rk, accountId: account.account_id,
           createdAt: now, email: account.email, plan: account.plan, installHash: input.installHash, netHash: input.netHash,
@@ -162,6 +166,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     ).toArray().map(({ key, value }) => [key, parseOverride(value)]));
     const effectiveLimits = Object.fromEntries((Object.keys(limits) as (keyof typeof limits)[]).map(key => {
       const value = resolveLimit(key, account.plan, settings, overrides[key]);
+      if (typeof value === 'number' && account.state === 'throttled' && isBudgetKey(key)) return [key, Math.floor(value / 2)];
       return [key, typeof value === 'object' ? [...value] : value];
     }));
     const idle = Number(effectiveLimits['session.idleDays']);
@@ -201,9 +206,19 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const error = this.featureDenied(account, operationPolicy(op.kind).feature, settings, now);
     if (error) return { ok: false, error };
 
-    return this.usageCommand(() => this.usage.reserve(
-      op, ctx.installId, now, key => this.numericLimit(account.plan, key, now, settings),
-    ));
+    const thresholds = resolveLimit('usage.thresholds', account.plan, settings, this.override('usage.thresholds', now));
+    const result = this.usageCommand<LedgerReply<Reservation>>(() => {
+      try {
+        const reservation = this.usage.reserve(op, ctx.installId, now, key => this.budgetLimit(account, key, now, settings),
+          Array.isArray(thresholds) ? thresholds : []);
+        return { ok: true, data: reservation };
+      } catch (error) {
+        if (!(error instanceof BudgetLimitFailure)) throw error;
+        this.recordBudgetHit(account, error.observation, op.kind, now, settings);
+        return { ok: false, error: error.detail };
+      }
+    });
+    return result.ok ? result.data : result;
   }
 
   commit(ctx: Ctx, resId: string, actual: Actual): LedgerReply<void> {
@@ -230,12 +245,27 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const minute = Math.floor(now / minuteMs);
     const count = this.syncChecks.minute === minute ? this.syncChecks.count + 1 : 1;
     const limit = 'sync.checks.perMinute';
-    if (count > this.numericLimit(account.plan, limit, now, settings)) {
-      return { ok: false, error: { code: 'rate_limited', limit, retryAfterSec: Math.ceil(((minute + 1) * minuteMs - now) / 1000) } };
+    const limitValue = this.budgetLimit(account, limit, now, settings);
+    if (count > limitValue) {
+      const observation = { key: limit, value: count, limitValue, window: 'minute', retryAt: (minute + 1) * minuteMs } as const;
+      const hit = this.usageCommand(() => this.recordBudgetHit(account, observation, 'sync.check', now, settings));
+      return hit.ok ? { ok: false, error: new BudgetLimitFailure(observation, now).detail } : hit;
     }
     this.syncChecks = { minute, count };
     this.recordFree(utcDay(now), 'syncChecks');
     return { ok: true, data: undefined };
+  }
+
+  private recordBudgetHit(account: Account, observation: BudgetObservation, op: string, now: number, settings: ControlSnapshot) {
+    const day = utcDay(now);
+    this.usage.recordHit(day, observation.key);
+    this.protection.hit(account, observation, op, now, this.usage.dailyTotals(day),
+      key => this.numericLimit(account.plan, key, now, settings));
+  }
+
+  private budgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
+    const normal = this.numericLimit(account.plan, key, now, settings);
+    return account.state === 'throttled' ? Math.floor(normal / 2) : normal;
   }
 
   private featureDenied(account: Account, feature: SwitchKey | undefined, settings: ControlSnapshot, now: number) {
@@ -296,7 +326,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   private account() {
     return this.sql.exec<Account>(
-      'SELECT account_id, rk, email, name, picture, plan, state, state_until, state_reason FROM account WHERE id = 1',
+      `SELECT account_id, rk, email, name, picture, plan, state, state_until, state_reason,
+        ladder_hour, ladder_events, flagged_at FROM account WHERE id = 1`,
     ).toArray()[0];
   }
 
@@ -315,8 +346,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private liveAccount(sid: string, installId: string, now: number) {
     const account = this.account();
     const row = this.session(sid);
-    return account && account.rk === this.ctx.id.name && account.state !== 'deleting'
-      && live(row, now) && row.install_id === installId ? account : undefined;
+    if (!account || account.rk !== this.ctx.id.name || account.state === 'deleting'
+      || !live(row, now) || row.install_id !== installId) return undefined;
+    if (protectionExpired(account.state, account.state_until, now)) {
+      this.ctx.storage.transactionSync(() => this.protection.expire(account, now));
+      return { ...account, state: 'active' as const, state_until: null, state_reason: null, ladder_hour: null, ladder_events: 0 };
+    }
+    return account;
   }
 
   private override(key: keyof typeof limits, now: number) {
@@ -337,6 +373,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       accessExpiresAt: issuedAt + this.numericLimit(account.plan, 'session.accessTtlSec', now, settings) * 1000,
       idleDays: this.numericLimit(account.plan, 'session.idleDays', now, settings),
     };
+  }
+
+  private eventId(now: number) {
+    return encode32(this.crypto.randomBytes(10), 26, BigInt(now));
   }
 }
 

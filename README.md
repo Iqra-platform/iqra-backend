@@ -38,3 +38,5 @@ Device session revocation is handled by [Gateway auth HTTP](gateway/src/http/aut
 The [E2.1 handoff](docs/work-in-progress/20-e2-1-reader-control/README.md) documents the local Control binding, internal switches API and Reader Ledger authorization checks.
 
 The [E2.2 handoff](docs/work-in-progress/22-e2-2-usage-budgets/README.md) describes the SQLite usage tables, reserve and settle flow, recovery seeding and quota tests.
+
+The [E2.3 handoff](docs/work-in-progress/24-e2-3-protection/README.md) covers threshold evidence and the automatic throttle and suspension rules.

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { limits, type LimitKey } from '@iqra/contracts/limits';
 import { fromNamespace } from '../src/adapters/cloudflare/ledger/session-ledger';
 import { SqliteUsage } from '../src/adapters/cloudflare/ledger/usage-repository';
+import { nextLadder, protectionExpired } from '../src/core/protection';
 import type { CostedOp, Ctx } from '../src/core/types';
 import { dayMs, utcDay } from '../src/core/usage';
 
@@ -56,7 +57,7 @@ it('stores the estimate before a Drive callback and settles it once across evict
   expect(final.usageMonth).toMatchObject({ driveUnits: 100, downBytes: 240 });
 });
 
-it('does not call Drive or change the usage row when a limit or authorization denies a reservation', async () => {
+it('does not call Drive or charge usage when a limit or authorization denies a reservation', async () => {
   const { rk, ledger, stub, a } = await fixture();
   await runInDurableObject(stub, (_instance, state) => {
     state.storage.sql.exec(
@@ -77,7 +78,8 @@ it('does not call Drive or change the usage row when a limit or authorization de
   await expect(attempt()).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
   expect(drive).not.toHaveBeenCalled();
   expect(await runInDurableObject(stub, (_instance, state) =>
-    state.storage.sql.exec('SELECT COUNT(*) AS used FROM usage_day').one())).toEqual({ used: 0 });
+    state.storage.sql.exec('SELECT drive_units, down_bytes, limit_hits FROM usage_day').one()))
+    .toEqual({ drive_units: 0, down_bytes: 0, limit_hits: '{"books.down.bytesPerDay":1}' });
 });
 
 it('serializes competing reservations across devices without exceeding the available balance', async () => {
@@ -153,17 +155,19 @@ it('checks UTC minute and rolling days, and applies late settlement to the origi
     expect(state.storage.sql.exec('SELECT minute_units FROM usage_day WHERE day = ?', utcDay(now)).one())
       .toEqual({ minute_units: 50 });
 
-    const held = tx(() => usage.reserve(restore(400), 'device', now, limit));
+    const held = tx(() => usage.reserve(restore(400), 'device', now, limit, [50]));
     tx(() => usage.reserve(restore(450), 'other-device', now, limit));
     expect(() => tx(() => usage.reserve(restore(110), 'device', now, limit))).toThrow(expect.objectContaining({
       detail: { code: 'rate_limited', limit: 'books.restore.bytesPer30Days', retryAfterSec: 30 * dayMs / 1000 },
     }));
-    tx(() => usage.reserve(restore(450), 'device', now + 30 * dayMs, limit));
+    tx(() => usage.reserve(restore(450), 'device', now + 30 * dayMs, limit, [50]));
     tx(() => usage.commit(held.resId, 'device', { driveUnits: 30, bytes: 200 }));
     expect(usage.view(now, new Map()).today.restoreBytes).toBe(650);
     expect(usage.view(now + 30 * dayMs, new Map()).today.restoreBytes).toBe(450);
     expect(state.storage.sql.exec("SELECT bytes_used FROM restore_grants WHERE install_id = 'device'").one())
       .toEqual({ bytes_used: 450 });
+    expect(state.storage.sql.exec("SELECT window_start, crossed FROM restore_usage_marks WHERE install_id = 'device'").one())
+      .toEqual({ window_start: now + 30 * dayMs, crossed: JSON.stringify({ 50: now + 30 * dayMs }) });
     const pruned = tx(() => usage.reserve(download(1), 'device', now, limit));
     state.storage.sql.exec('DELETE FROM usage_day WHERE day = ?', utcDay(now));
     tx(() => usage.commit(pruned.resId, 'device', { driveUnits: 0, bytes: 0 }));
@@ -205,4 +209,121 @@ it('adds the usage tables to an existing Ledger and preserves recovered floors o
   expect((await ledger.me(rk, a.session)).usageToday.downBytes).toBe(800);
   expect(await runInDurableObject(stub, (_instance, state) =>
     state.storage.sql.exec('SELECT version FROM schema_version').one())).toEqual({ version: 2 });
+});
+
+it('persists each configured crossing with its first timestamp even when usage falls and recrosses', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(`
+      INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES
+        ('books.down.bytesPerDay','1000','test','test',0),
+        ('usage.thresholds','[20,45,90,100]','test','test',0)
+    `);
+  });
+  const marks = () => runInDurableObject(stub, (_instance, state) => {
+    const row = state.storage.sql.exec<{ marks: string }>('SELECT marks FROM usage_day').one();
+    return JSON.parse(row.marks)['books.down.bytesPerDay'] as { pct: number; at: number; crossed: Record<string, number> };
+  });
+  const first = await ledger.reserve(rk, a.ctx, download(250));
+  const mark = await marks();
+  expect(mark).toMatchObject({ pct: 20, crossed: { 20: mark.at } });
+  await ledger.commit(rk, a.ctx, first.resId, { driveUnits: 200, bytes: 100 });
+  await evictDurableObject(stub);
+  await ledger.reserve(rk, a.ctx, download(150));
+  expect(await marks()).toEqual(mark);
+  await ledger.reserve(rk, a.ctx, download(300));
+  await ledger.reserve(rk, a.ctx, download(450));
+  const final = await marks();
+  expect(final.pct).toBe(100);
+  expect(Object.keys(final.crossed)).toEqual(['20', '45', '90', '100']);
+  expect(final.crossed['20']).toBe(mark.at);
+  await expect(ledger.reserve(rk, a.ctx, download(1))).rejects.toMatchObject({
+    detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' },
+  });
+  expect(await marks()).toEqual(final);
+});
+
+it('durably throttles to half the budget, suspends on a repeat flag, and expires on access', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('books.down.bytesPerDay','1000','test','test',0)",
+    );
+  });
+  const refused = () => expect(ledger.reserve(rk, a.ctx, download(1100))).rejects.toMatchObject({
+    detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' },
+  });
+  for (let i = 0; i < 3; i++) await refused();
+  await evictDurableObject(stub);
+  expect(await ledger.me(rk, a.session)).toMatchObject({
+    state: 'throttled', limits: { 'books.down.bytesPerDay': 500, 'session.maxDevices': 5 },
+  });
+  await ledger.reserve(rk, a.ctx, download(500));
+  for (let i = 0; i < 3; i++) await refused();
+  expect(await ledger.me(rk, a.session)).toMatchObject({ state: 'suspended' });
+  await expect(ledger.reserve(rk, a.ctx, download(1))).rejects.toMatchObject({
+    detail: { code: 'account_suspended', reasonCode: 'ladder_step_3' },
+  });
+  const persisted = await runInDurableObject(stub, (_instance, state) => {
+    const row = state.storage.sql.exec<{ state_until: number }>('SELECT state_until FROM account').one();
+    const usage = state.storage.sql.exec<{ down_bytes: number; limit_hits: string }>('SELECT down_bytes, limit_hits FROM usage_day').one();
+    const events = state.storage.sql.exec<{ kind: string; payload: string }>(
+      'SELECT kind, payload FROM outbox ORDER BY created_at',
+    ).toArray().map(({ kind, payload }) => ({ kind, body: JSON.parse(payload) }));
+    state.storage.sql.exec('UPDATE account SET state_until = 1');
+    return { row, usage, events };
+  });
+  expect(persisted.usage).toEqual({ down_bytes: 500, limit_hits: '{"books.down.bytesPerDay":6}' });
+  const refusals = persisted.events.filter(event => event.kind === 'limit.hit');
+  const flags = persisted.events.filter(event => event.kind === 'abuse.flag');
+  const transitions = persisted.events.filter(event => event.kind === 'account.state');
+  expect(refusals).toHaveLength(6);
+  expect(flags).toHaveLength(2);
+  expect(flags.map(event => event.body.step).sort()).toEqual([2, 3]);
+  const throttled = transitions.find(event => event.body.to === 'throttled')!.body;
+  const suspended = transitions.find(event => event.body.to === 'suspended')!.body;
+  expect(throttled.until - throttled.at).toBe(dayMs);
+  expect(persisted.row.state_until - suspended.at).toBe(3 * dayMs);
+  await evictDurableObject(stub);
+  expect(await ledger.me(rk, a.session)).toMatchObject({ state: 'active', until: null, limits: { 'books.down.bytesPerDay': 1000 } });
+  await ledger.reserve(rk, a.ctx, download(500));
+  const expiry = await runInDurableObject(stub, (_instance, state) => state.storage.sql.exec(
+    "SELECT COUNT(*) AS count FROM outbox WHERE kind = 'account.state' AND json_extract(payload, '$.reason') = 'protection_expired'",
+  ).one());
+  expect(expiry).toEqual({ count: 1 });
+});
+
+it('keeps limit evidence atomic when writing the outbox fails', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('ladder.throttleEvents','1','test','test',0)");
+    state.storage.sql.exec(`
+      CREATE TRIGGER fail_abuse_evidence BEFORE INSERT ON outbox WHEN NEW.kind = 'abuse.flag'
+      BEGIN SELECT RAISE(ABORT, 'synthetic abuse outbox failure'); END;
+    `);
+  });
+  await expect(ledger.reserve(rk, a.ctx, download(1, 40_000))).rejects.toThrow('synthetic abuse outbox failure');
+  expect(await ledger.me(rk, a.session)).toMatchObject({ state: 'active', usageToday: { driveUnits: 0 } });
+  await runInDurableObject(stub, (_instance, state) => {
+    expect(state.storage.sql.exec('SELECT COUNT(*) AS count FROM usage_day').one()).toEqual({ count: 0 });
+    expect(state.storage.sql.exec("SELECT COUNT(*) AS count FROM outbox WHERE kind = 'limit.hit'").one()).toEqual({ count: 0 });
+  });
+});
+
+it('uses daily booked amounts, configurable medians and the fallback floors in the ladder', () => {
+  const now = Date.UTC(2026, 11, 12, 10);
+  const account = { state: 'active' as const, flagged_at: null, ladder_hour: null, ladder_events: 0 };
+  const config = { events: 3, throttleX: 3, suspendX: 10, suspendHours: 48, medianUnits: 0, medianBytes: 0 };
+  expect(nextLadder(account, now, { driveUnits: 15_000, downBytes: 0 }, config).step).toBe(0);
+  expect(nextLadder(account, now, { driveUnits: 15_001, downBytes: 0 }, config).step).toBe(2);
+  expect(nextLadder(account, now, { driveUnits: 50_001, downBytes: 0 }, config)).toMatchObject({
+    step: 3, until: now + 2 * dayMs,
+  });
+  expect(nextLadder(account, now, { driveUnits: 50_001, downBytes: 0 }, { ...config, medianUnits: 20_000 }).step).toBe(0);
+  expect(nextLadder(account, now, { driveUnits: 0, downBytes: 1_000_000_001 }, config).step).toBe(3);
+  expect(nextLadder({ ...account, ladder_hour: 0, ladder_events: 2 }, now, { driveUnits: 0, downBytes: 0 }, config))
+    .toMatchObject({ hits: 1, step: 0 });
+  expect(protectionExpired('throttled', now, now - 1)).toBe(false);
+  expect(protectionExpired('throttled', now, now)).toBe(true);
+  expect(protectionExpired('suspended', null, now)).toBe(false);
 });

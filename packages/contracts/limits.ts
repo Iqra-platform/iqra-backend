@@ -37,6 +37,8 @@ export const limits = {
   'ladder.throttleMedianX': ratio(1, 100, 3),
   'ladder.suspendMedianX': ratio(1, 100, 10),
   'ladder.suspendHours': integer('hours', 1, 2160, 72),
+  'ladder.medianDriveUnits': integer('Drive quota units', 0, 325_000, 5_000),
+  'ladder.medianDownBytes': integer('bytes', 0, 10_000_000_000, 100_000_000),
   'usage.thresholds': {
     type: 'integer[]', unit: 'percent', min: 1, max: 100,
     defaults: { free: [25, 50, 75, 90, 100], subscriber: [25, 50, 75, 90, 100] },
