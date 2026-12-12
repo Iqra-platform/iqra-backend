@@ -1,0 +1,94 @@
+import { limits, type LimitKey } from '@iqra/contracts/limits';
+import type { AccountState, LedgerError, Plan } from './types';
+
+export const controlCacheMs = 60_000;
+type LimitValue = boolean | number | readonly number[];
+type SwitchKey = {
+  [K in LimitKey]: (typeof limits)[K]['type'] extends 'boolean' ? K : never;
+}[LimitKey];
+type PlanLimits = Partial<Record<LimitKey, LimitValue>>;
+
+export type ControlPatch = {
+  switches?: Partial<Record<SwitchKey, boolean>>;
+  limits?: Partial<Record<Plan, PlanLimits>>;
+};
+
+export type ControlSnapshot = Required<ControlPatch>;
+export const defaultControl: ControlSnapshot = { switches: {}, limits: {} };
+
+export function parseControlPatch(value: unknown): ControlPatch | null {
+  if (!isRecord(value) || Object.keys(value).some(key => key !== 'reason' && key !== 'limits' && key !== 'switches')
+    || typeof value.reason !== 'string' || !value.reason.trim() || value.reason.length > 2000) return null;
+
+  const patch: ControlPatch = {};
+  if (value.switches !== undefined) {
+    if (!isRecord(value.switches)) return null;
+    const switches: NonNullable<ControlPatch['switches']> = {};
+    for (const [key, enabled] of Object.entries(value.switches)) {
+      if (!isLimitKey(key) || limits[key].type !== 'boolean' || typeof enabled !== 'boolean') return null;
+      switches[key as SwitchKey] = enabled;
+    }
+    patch.switches = switches;
+  }
+  if (value.limits !== undefined) {
+    if (!isRecord(value.limits)) return null;
+    const plans: NonNullable<ControlPatch['limits']> = {};
+    for (const [plan, entries] of Object.entries(value.limits)) {
+      if ((plan !== 'free' && plan !== 'subscriber') || !isRecord(entries)) return null;
+      const overrides: PlanLimits = {};
+      for (const [key, setting] of Object.entries(entries)) {
+        if (!isLimitKey(key) || !isLimitValue(key, setting)) return null;
+        overrides[key] = setting;
+      }
+      plans[plan] = overrides;
+    }
+    patch.limits = plans;
+  }
+  return patch;
+}
+
+export function resolveLimit(key: LimitKey, plan: Plan, control: ControlSnapshot, override?: unknown): LimitValue {
+  if (limits[key].type === 'boolean' && control.switches[key as SwitchKey] === false) return false;
+  if (isLimitValue(key, override)) return override;
+  return control.limits[plan]?.[key] ?? limits[key].defaults[plan];
+}
+
+export function featureError(
+  account: { state: AccountState; until: number | null; reason: string | null; plan: Plan },
+  feature: SwitchKey,
+  control: ControlSnapshot,
+  now: number,
+  override?: unknown,
+): LedgerError | undefined {
+  if (account.state === 'blocked' || (account.state === 'suspended' && (account.until === null || account.until > now))) {
+    return { code: 'account_suspended', until: account.until, reasonCode: account.reason ?? account.state };
+  }
+  if (resolveLimit(feature, account.plan, control, override) === false) {
+    return { code: 'feature_disabled', retryAfterSec: controlCacheMs / 1000 };
+  }
+}
+
+export type { SwitchKey };
+
+function isLimitKey(key: string): key is LimitKey {
+  return Object.hasOwn(limits, key);
+}
+
+function isLimitValue(key: LimitKey, value: unknown): value is LimitValue {
+  const definition = limits[key];
+  switch (definition.type) {
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'integer[]':
+      return Array.isArray(value)
+        && value.every(entry => Number.isInteger(entry) && entry >= definition.min && entry <= definition.max);
+    case 'integer':
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value) && value >= definition.min && value <= definition.max
+        && (definition.type === 'number' || Number.isInteger(value));
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}

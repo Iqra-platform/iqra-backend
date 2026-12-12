@@ -1,18 +1,21 @@
 import { sessionMethod } from './auth';
 import { buildAuth, type AuthEnv } from './auth-runtime';
+import { controlPath, updateControl, type ControlEnv } from './control';
 
 export { ReaderLedger } from '../adapters/cloudflare/ledger/reader-ledger';
+export { Control } from '../adapters/cloudflare/control/control-object';
 
 let auth: ReturnType<typeof buildAuth> | undefined;
 let lastAuthEnv: AuthEnv | undefined;
 
 export default {
-  async fetch(request: Request, env: AuthEnv): Promise<Response> {
+  async fetch(request: Request, env: AuthEnv & ControlEnv): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === '/v1/health') {
       if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
       return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
     }
+    if (path === controlPath) return updateControl(request, env);
     if (!sessionMethod(path)) return new Response(null, { status: 404 });
     try {
       if (!auth || lastAuthEnv !== env) {
@@ -26,4 +29,4 @@ export default {
     }
     return Response.json({ error: 'busy' }, { status: 503, headers: { 'Cache-Control': 'no-store', 'Iqra-Request-Id': crypto.randomUUID() } });
   },
-} satisfies ExportedHandler<AuthEnv>;
+} satisfies ExportedHandler<AuthEnv & ControlEnv>;

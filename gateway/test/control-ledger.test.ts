@@ -1,0 +1,178 @@
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { env, exports } from 'cloudflare:workers';
+import { base64url } from 'jose';
+import { expect, it, vi } from 'vitest';
+import { cacheControl } from '../src/adapters/cloudflare/control/cached-control';
+import { controlObjectName } from '../src/adapters/cloudflare/control/control-object';
+import type { ControlSnapshot } from '../src/core/control';
+import worker from '../src/http/index';
+
+const endpoint = 'https://gateway.example.test/internal/switches';
+const at = Date.UTC(2026, 11, 12);
+const syntheticKey = new Uint8Array(32).fill(17);
+const encoder = new TextEncoder();
+
+async function signed(body: string, clock = at, transmitted = body, keyId = 'v1') {
+  const timestamp = String(Math.floor(clock / 1000));
+  const key = await crypto.subtle.importKey('raw', syntheticKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(body));
+  const canonical = [timestamp, 'PUT', '/internal/switches', hex(digest)].join('\n');
+  const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(canonical));
+  return new Request(endpoint, {
+    method: 'PUT', body: transmitted,
+    headers: {
+      'Content-Type': 'application/json',
+      'Iqra-Key-Id': keyId,
+      'Iqra-Signature': 't=' + timestamp + ',v1=' + hex(mac),
+    },
+  });
+}
+
+function hex(buffer: ArrayBuffer) {
+  return Array.from(new Uint8Array(buffer), n => n.toString(16).padStart(2, '0')).join('');
+}
+
+it('verifies signed Control updates and merges typed plan settings atomically', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  try {
+    const config = { CONTROL: env.CONTROL, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+    const control = env.CONTROL.getByName(controlObjectName);
+    const input = JSON.stringify({ switches: { 'sync.enabled': false }, reason: 'synthetic pause' });
+    const initial = await control.read();
+    let cacheTime = at;
+    const cached = cacheControl(async () => control.read(), () => cacheTime);
+    expect(await cached()).toEqual(initial);
+
+    expect((await exports.default.fetch(endpoint, { method: 'PUT' })).status).toBe(404);
+    for (const request of [
+      await signed(input, at - 301_000), await signed(input, at + 301_000),
+      await signed(input, at, JSON.stringify({ switches: { 'sync.enabled': true }, reason: 'modified' })),
+      await signed(input, at, input, 'unknown'),
+    ]) {
+      expect((await worker.fetch(request, config)).status).toBe(401);
+    }
+    for (const invalid of [
+      { switches: { 'session.maxDevices': false } },
+      { limits: { free: { 'session.maxDevices': 0 } } },
+      { limits: { free: { 'usage.thresholds': [101] } } },
+      { limits: { guest: { 'session.maxDevices': 3 } } },
+    ]) {
+      const request = await signed(JSON.stringify({ ...invalid, reason: 'synthetic validation' }));
+      expect((await worker.fetch(request, config)).status).toBe(400);
+    }
+    expect(await control.read()).toEqual(initial);
+
+    const plans = JSON.stringify({ limits: { free: { 'session.maxDevices': 4 } }, reason: 'synthetic limit' });
+    const premium = JSON.stringify({ limits: { subscriber: { 'session.maxDevices': 8 } }, reason: 'synthetic limit' });
+    const replies = await Promise.all([input, plans, premium].map(async body => worker.fetch(await signed(body), config)));
+    expect(replies.map(reply => reply.status)).toEqual([204, 204, 204]);
+    await evictDurableObject(control);
+    expect(await control.read()).toEqual({
+      switches: { 'sync.enabled': false },
+      limits: { free: { 'session.maxDevices': 4 }, subscriber: { 'session.maxDevices': 8 } },
+    });
+    cacheTime += 59_999;
+    expect(await cached()).toEqual(initial);
+    cacheTime += 1;
+    expect((await cached()).switches['sync.enabled']).toBe(false);
+    const resumed = JSON.stringify({ switches: { 'sync.enabled': true }, reason: 'synthetic resume' });
+    expect((await worker.fetch(await signed(resumed), config)).status).toBe(204);
+    expect((await worker.fetch(await signed(input), config)).status).toBe(204);
+    expect((await control.read()).switches['sync.enabled']).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('refreshes cached settings at 60 seconds and keeps the last-started concurrent read', async () => {
+  let time = at;
+  let snapshot: ControlSnapshot = { switches: { 'sync.enabled': true }, limits: {} };
+  const load = vi.fn(async () => snapshot);
+  const read = cacheControl(load, () => time);
+  expect(await read()).toEqual(snapshot);
+  expect(await read()).toEqual(snapshot);
+  expect(load).toHaveBeenCalledTimes(1);
+  snapshot = { switches: { 'sync.enabled': false }, limits: {} };
+  time += 59_999;
+  expect((await read()).switches['sync.enabled']).toBe(true);
+  time += 1;
+  expect((await read()).switches['sync.enabled']).toBe(false);
+  expect(load).toHaveBeenCalledTimes(2);
+  time += 60_000;
+  let finishOld!: (value: ControlSnapshot) => void;
+  load.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+  const older = read();
+  expect((await read()).switches['sync.enabled']).toBe(false);
+  finishOld({ switches: { 'sync.enabled': true }, limits: {} });
+  expect((await older).switches['sync.enabled']).toBe(false);
+  expect((await read()).switches['sync.enabled']).toBe(false);
+});
+
+it('applies account state, reader isolation, global switches and limit precedence on the SQLite Ledger', async () => {
+  const control = env.CONTROL.getByName(controlObjectName);
+  await control.update({ switches: { 'sync.enabled': false }, limits: { free: { 'session.maxDevices': 4 } } }, {
+    id: 'direct-test-settings', now: 0, expiresAt: 300,
+  });
+  const rk = 'E'.repeat(22);
+  const ledger = env.READER_LEDGER.getByName(rk);
+  const info = { installId: 'synthetic-install', platform: 'web' } as const;
+  const profile = { id: crypto.randomUUID(), email: 'reader@example.test' };
+  const created = await ledger.signIn(rk, {
+    profile, device: info, installHash: 'synthetic-install-hash', netHash: null,
+    grant: { refreshEnc: base64url.encode('synthetic'), keyVersion: 1, scopes: 'drive.file', status: 'ok' },
+  });
+  if (!created.ok) throw new Error('Test account was not created');
+  const caller = { sid: created.data.sid, iid: info.installId, sub: profile.id };
+  const denied = { ok: false, error: { code: 'session_revoked' } };
+  const otherLedger = env.READER_LEDGER.getByName('F'.repeat(22));
+  expect(await otherLedger.authorize(caller, 'sync.enabled')).toEqual(denied);
+  expect(await ledger.authorize({ ...caller, iid: 'different-install' }, 'sync.enabled')).toEqual(denied);
+  expect(await ledger.authorize(caller, 'sync.enabled')).toEqual({
+    ok: false, error: { code: 'feature_disabled', retryAfterSec: 60 },
+  });
+  expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { limits: { 'session.maxDevices': 4, 'session.idleDays': 60 } } });
+
+  await runInDurableObject(ledger, (_instance, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO overrides (key, value, reason, set_by, set_at) VALUES ('session.maxDevices', '2', 'test', 'test', 0)",
+    );
+    state.storage.sql.exec(
+      "INSERT INTO overrides (key, value, reason, set_by, set_at) VALUES ('sync.enabled', 'true', 'test', 'test', 0)",
+    );
+    state.storage.sql.exec("UPDATE account SET state = 'suspended', state_reason = 'synthetic'");
+  });
+  expect(await ledger.authorize(caller, 'sync.enabled')).toEqual({
+    ok: false, error: { code: 'account_suspended', until: null, reasonCode: 'synthetic' },
+  });
+  expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { state: 'suspended', limits: { 'session.maxDevices': 2 } } });
+
+  await runInDurableObject(ledger, (_instance, state) => {
+    state.storage.sql.exec("UPDATE account SET state_until = 1");
+    state.storage.sql.exec("UPDATE overrides SET expires_at = 1 WHERE key = 'session.maxDevices'");
+  });
+  expect(await ledger.authorize(caller, 'sync.enabled')).toMatchObject({ error: { code: 'feature_disabled' } });
+  expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { limits: { 'session.maxDevices': 4 } } });
+  expect(await ledger.signOut(caller, false)).toMatchObject({ ok: true });
+  expect(await ledger.authorize(caller, 'sync.enabled')).toEqual(denied);
+});
+
+it('reopens a version-one SQLite Ledger and retains its existing session and account', async () => {
+  const rk = 'G'.repeat(22);
+  const ledger = env.READER_LEDGER.getByName(rk);
+  const profile = { id: crypto.randomUUID(), email: 'existing@example.test' };
+  const created = await ledger.signIn(rk, {
+    profile, device: { installId: 'legacy', platform: 'web' }, installHash: 'legacy-synthetic', netHash: null,
+    grant: { refreshEnc: base64url.encode('synthetic'), keyVersion: 1, scopes: 'drive.file', status: 'ok' },
+  });
+  if (!created.ok) throw new Error('Test account was not created');
+  const caller = { sid: created.data.sid, iid: 'legacy', sub: profile.id };
+  await runInDurableObject(ledger, (_instance, state) => {
+    expect(state.storage.sql.exec('SELECT version FROM schema_version').one()).toEqual({ version: 2 });
+    state.storage.sql.exec('ALTER TABLE account DROP COLUMN name; ALTER TABLE account DROP COLUMN picture');
+    state.storage.sql.exec('UPDATE schema_version SET version = 1');
+  });
+  await evictDurableObject(ledger);
+  expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { account: profile, devices: [{ sid: caller.sid }] } });
+  await evictDurableObject(ledger);
+  expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { account: profile } });
+});

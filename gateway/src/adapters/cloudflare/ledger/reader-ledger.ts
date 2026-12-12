@@ -1,9 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { base64url } from 'jose';
 import { limits } from '@iqra/contracts/limits';
+import { featureError, resolveLimit, type ControlSnapshot, type SwitchKey } from '../../../core/control';
 import type { AccountState, DeviceInfo, GatewayEvent, MeView, Plan, SignInInput } from '../../../core/types';
 import { isReaderKey, isSessionId, parseRefreshToken, RefreshTokens } from '../../../core/sessions/refresh-token';
 import { WebCrypto } from '../../crypto/web-crypto';
+import { cachedControl } from '../control/cached-control';
+import type { Control } from '../control/control-object';
 import { migrate } from './migrations';
 import type { LedgerReply, SessionReference, SessionResult } from './session-ledger';
 
@@ -13,7 +16,7 @@ const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 type Account = {
   account_id: string; rk: string; email: string; name: string | null; picture: string | null;
-  plan: Plan; state: AccountState; state_until: number | null;
+  plan: Plan; state: AccountState; state_until: number | null; state_reason: string | null;
 };
 
 type Session = {
@@ -24,13 +27,16 @@ type Session = {
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
 type Limit = 'session.maxDevices' | 'session.idleDays' | 'session.accessTtlSec';
 
-export class ReaderLedger extends DurableObject<unknown> {
+type ReaderLedgerEnv = { CONTROL?: DurableObjectNamespace<Control> };
+
+export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly sql = this.ctx.storage.sql;
   private readonly crypto = new WebCrypto(new Map());
   private readonly tokens = new RefreshTokens(this.crypto);
   private readonly recent = new Map<string, Retry>();
+  private readonly settings = cachedControl(this.env.CONTROL);
 
-  constructor(ctx: DurableObjectState, env: unknown) {
+  constructor(ctx: DurableObjectState, env: ReaderLedgerEnv) {
     super(ctx, env);
     migrate(ctx.storage);
   }
@@ -38,7 +44,7 @@ export class ReaderLedger extends DurableObject<unknown> {
   async signIn(rk: string, input: SignInInput): Promise<LedgerReply<SessionResult>> {
     if (!isReaderKey(rk) || this.ctx.id.name !== rk) return fail('bad_request');
     const sid = 's_' + encode32(this.crypto.randomBytes(5), 8);
-    const credential = await this.tokens.issue(rk, sid);
+    const [credential, settings] = await Promise.all([this.tokens.issue(rk, sid), this.settings()]);
     const hash = Uint8Array.from(credential.hash).buffer;
     const grant = input.grant;
     const sealed = grant && Uint8Array.from(base64url.decode(grant.refreshEnc)).buffer;
@@ -80,7 +86,7 @@ export class ReaderLedger extends DurableObject<unknown> {
         UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out'
         WHERE install_id = ? AND revoked_at IS NULL
       `, now, input.device.installId);
-      const max = this.limit(account.plan, 'session.maxDevices', now);
+      const max = this.sessionLimit(account.plan, 'session.maxDevices', now, settings);
       this.sql.exec(`
         UPDATE sessions SET revoked_at = ?, revoke_reason = 'device_limit' WHERE sid IN (
           SELECT sid FROM sessions WHERE revoked_at IS NULL AND expires_at > ?
@@ -88,7 +94,7 @@ export class ReaderLedger extends DurableObject<unknown> {
         )
       `, now, now, max - 1);
 
-      const session = this.result(account, sid, credential.token, now);
+      const session = this.result(account, sid, credential.token, now, settings);
       this.sql.exec(`
         INSERT INTO sessions (sid, install_id, platform, app_version, refresh_hash, created_at, last_used_at, expires_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -101,7 +107,7 @@ export class ReaderLedger extends DurableObject<unknown> {
   async refresh(rk: string, token: string, device: DeviceInfo): Promise<LedgerReply<SessionResult>> {
     const parts = parseRefreshToken(token);
     if (!parts || parts.rk !== rk || this.ctx.id.name !== rk) return fail('session_revoked');
-    const [hash, next] = await Promise.all([this.tokens.hash(token), this.tokens.issue(rk, parts.sid)]);
+    const [hash, next, settings] = await Promise.all([this.tokens.hash(token), this.tokens.issue(rk, parts.sid), this.settings()]);
     const now = Date.now();
     this.pruneRetries(now);
 
@@ -120,7 +126,7 @@ export class ReaderLedger extends DurableObject<unknown> {
       }
       if (!sameDevice || !equalHash(row.refresh_hash, hash)) return fail('session_revoked');
 
-      const session = this.result(account, row.sid, next.token, now);
+      const session = this.result(account, row.sid, next.token, now, settings);
       this.sql.exec(`
         UPDATE sessions SET prev_refresh_hash = refresh_hash, refresh_hash = ?, app_version = ?,
           last_used_at = ?, expires_at = ? WHERE sid = ?
@@ -139,11 +145,19 @@ export class ReaderLedger extends DurableObject<unknown> {
     return { ok: true, data: reply.data.session };
   }
 
-  me(reference: SessionReference): LedgerReply<MeView> {
+  async me(reference: SessionReference): Promise<LedgerReply<MeView>> {
+    const settings = await this.settings();
     const now = Date.now();
     const account = this.authorized(reference, now);
     if (!account) return fail('session_revoked');
-    const idle = this.limit(account.plan, 'session.idleDays', now);
+    const overrides = Object.fromEntries(this.sql.exec<{ key: string; value: string }>(
+      'SELECT key, value FROM overrides WHERE expires_at IS NULL OR expires_at > ?', now,
+    ).toArray().map(({ key, value }) => [key, parseOverride(value)]));
+    const effectiveLimits = Object.fromEntries((Object.keys(limits) as (keyof typeof limits)[]).map(key => {
+      const value = resolveLimit(key, account.plan, settings, overrides[key]);
+      return [key, typeof value === 'object' ? [...value] : value];
+    }));
+    const idle = Number(effectiveLimits['session.idleDays']);
     this.sql.exec('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE sid = ?',
       now, now + idle * dayMs, reference.sid);
     const devices = this.sql.exec<Pick<Session, 'sid' | 'platform' | 'last_used_at'>>(`
@@ -155,16 +169,19 @@ export class ReaderLedger extends DurableObject<unknown> {
     return { ok: true, data: {
       account: { id: account.account_id, email: account.email, name: account.name, picture: account.picture },
       plan: account.plan, state: account.state, until: account.state_until, devices, usageToday: {}, usageMonth: {},
-      limits: {
-        ...Object.fromEntries(Object.entries(limits).map(([key, definition]) => {
-          const value = definition.defaults[account.plan];
-          return [key, typeof value === 'object' ? [...value] : value];
-        })),
-        'session.maxDevices': this.limit(account.plan, 'session.maxDevices', now),
-        'session.idleDays': idle,
-        'session.accessTtlSec': this.limit(account.plan, 'session.accessTtlSec', now),
-      },
+      limits: effectiveLimits,
     } };
+  }
+
+  async authorize(reference: SessionReference, feature: SwitchKey): Promise<LedgerReply<void>> {
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const error = featureError({
+      state: account.state, until: account.state_until, reason: account.state_reason, plan: account.plan,
+    }, feature, settings, now, this.override(feature, now));
+    return error ? { ok: false, error } : { ok: true, data: undefined };
   }
 
   signOut(reference: SessionReference, all: boolean): LedgerReply<void> {
@@ -198,7 +215,9 @@ export class ReaderLedger extends DurableObject<unknown> {
   }
 
   private account() {
-    return this.sql.exec<Account>('SELECT account_id, rk, email, name, picture, plan, state, state_until FROM account WHERE id = 1').toArray()[0];
+    return this.sql.exec<Account>(
+      'SELECT account_id, rk, email, name, picture, plan, state, state_until, state_reason FROM account WHERE id = 1',
+    ).toArray()[0];
   }
 
   private session(sid: string) {
@@ -211,27 +230,36 @@ export class ReaderLedger extends DurableObject<unknown> {
   private authorized(reference: SessionReference, now: number) {
     const account = this.account();
     const row = this.session(reference.sid);
-    return account?.account_id === reference.sub && account.state !== 'deleting'
+    return account?.account_id === reference.sub && account.rk === this.ctx.id.name && account.state !== 'deleting'
       && live(row, now) && row.install_id === reference.iid ? account : undefined;
   }
 
-  private limit(plan: Plan, key: Limit, now: number) {
-    const spec = limits[key];
+  private override(key: keyof typeof limits, now: number) {
     const row = this.sql.exec<{ value: string }>(
       'SELECT value FROM overrides WHERE key = ? AND (expires_at IS NULL OR expires_at > ?)', key, now,
     ).toArray()[0];
-    const value = row && Number(row.value);
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= spec.min && value <= spec.max
-      ? value : spec.defaults[plan];
+    return row && parseOverride(row.value);
   }
 
-  private result(account: Account, sid: string, token: string, now: number): SessionResult {
+  private sessionLimit(plan: Plan, key: Limit, now: number, settings: ControlSnapshot): number {
+    return Number(resolveLimit(key, plan, settings, this.override(key, now)));
+  }
+
+  private result(account: Account, sid: string, token: string, now: number, settings: ControlSnapshot): SessionResult {
     const issuedAt = Math.floor(now / 1000) * 1000;
     return {
       sid, accountId: account.account_id, plan: account.plan, refreshToken: token, issuedAt,
-      accessExpiresAt: issuedAt + this.limit(account.plan, 'session.accessTtlSec', now) * 1000,
-      idleDays: this.limit(account.plan, 'session.idleDays', now),
+      accessExpiresAt: issuedAt + this.sessionLimit(account.plan, 'session.accessTtlSec', now, settings) * 1000,
+      idleDays: this.sessionLimit(account.plan, 'session.idleDays', now, settings),
     };
+  }
+}
+
+function parseOverride(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
   }
 }
 
