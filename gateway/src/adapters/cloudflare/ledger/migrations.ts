@@ -134,6 +134,11 @@ export function migrate(storage: DurableObjectStorage) {
           day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
           counters TEXT NOT NULL
         ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS restore_usage_marks (
+          install_id TEXT PRIMARY KEY REFERENCES restore_grants(install_id) ON DELETE CASCADE,
+          window_start INTEGER NOT NULL,
+          crossed TEXT NOT NULL
+        ) WITHOUT ROWID;
     `);
   });
 }

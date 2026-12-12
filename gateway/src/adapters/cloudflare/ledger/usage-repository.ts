@@ -1,5 +1,6 @@
 import type { LimitKey } from '@iqra/contracts/limits';
 import { LedgerFailure, type Actual, type CostedOp, type Reservation } from '../../../core/types';
+import { crossedThresholds, type BudgetObservation, type Window } from '../../../core/protection';
 import {
   dayMs, minuteMs, utcDay, utcMonth, usageDelta,
   type UsageDeltas, type UsageMetric, type UsageSeed,
@@ -21,7 +22,7 @@ const columns = {
   shardBytesUp: 'shard_bytes_up',
 } satisfies Record<UsageMetric, string>;
 const keys = Object.keys(columns) as UsageMetric[];
-type UsageRow = { day: string; minute: number; minute_writes: number } & Record<UsageMetric, number>;
+type UsageRow = { day: string; minute: number; minute_writes: number; marks: string } & Record<UsageMetric, number>;
 type RestoreRow = { window_start: number; bytes_used: number };
 type Held = {
   day: string; minute: number; kind: CostedOp['kind']; install_id: string;
@@ -30,42 +31,64 @@ type Held = {
 type LimitValue = (key: LimitKey) => number;
 const selectUsage = keys.map(key => `${columns[key]} AS ${key}`).join(', ');
 
+type Crossings = Record<string, number>;
+type Mark = { pct: number; at: number; crossed?: Crossings; window?: { id: number; crossed: Crossings } };
+type Marks = Partial<Record<LimitKey, Mark>>;
+
+export class BudgetLimitFailure extends LedgerFailure {
+  constructor(readonly observation: BudgetObservation, now: number) {
+    super({
+      code: 'rate_limited', limit: observation.key,
+      retryAfterSec: Math.max(1, Math.ceil((observation.retryAt - now) / 1000)),
+    });
+  }
+}
+
 /** All mutation methods run within the caller's SQLite transaction. */
 export class SqliteUsage {
   constructor(private readonly sql: SqlStorage) {}
 
-  reserve(op: CostedOp, installId: string, now: number, limit: LimitValue): Reservation {
+  reserve(op: CostedOp, installId: string, now: number, limit: LimitValue, thresholds: readonly number[] = []): Reservation {
     const date = utcDay(now);
     const minute = Math.floor(now / minuteMs);
     const nextDay = Date.parse(date) + dayMs;
     const today = this.day(date);
     const estimate = op.estimate;
     let restore: RestoreRow | undefined;
-    this.check('drive.unitsPerDay', today?.driveUnits ?? 0, estimate.driveUnits, limit, now, nextDay);
+    const observations: BudgetObservation[] = [];
+    const check = (key: LimitKey, used: number, added: number, retryAt = nextDay, window: Window = 'day') => {
+      if (added <= 0) return;
+      const observation = { key, value: Math.min(Number.MAX_SAFE_INTEGER, used + added), limitValue: limit(key), window, retryAt };
+      if (added > observation.limitValue - used) throw new BudgetLimitFailure(observation, now);
+      observations.push(observation);
+    };
+    check('drive.unitsPerDay', today?.driveUnits ?? 0, estimate.driveUnits);
     switch (op.kind) {
       case 'shard.write':
-        this.check('sync.writes.perDay', today?.syncWrites ?? 0, 1, limit, now, nextDay);
-        this.check('sync.writes.perMinute', today?.minute === minute ? today.minute_writes : 0, 1, limit, now, (minute + 1) * minuteMs);
+        check('sync.writes.perDay', today?.syncWrites ?? 0, 1);
+        check('sync.writes.perMinute', today?.minute === minute ? today.minute_writes : 0, 1, (minute + 1) * minuteMs, 'minute');
         break;
       case 'book.download':
-        this.check('books.down.bytesPerDay', today?.downBytes ?? 0, estimate.bytes, limit, now, nextDay);
-        this.checkDownloads(date, now, estimate.bytes, limit, nextDay);
+        check('books.down.bytesPerDay', today?.downBytes ?? 0, estimate.bytes);
+        const rolling = this.downloadWindow(date, now, estimate.bytes, limit('books.down.bytesPer7Days'), nextDay);
+        check('books.down.bytesPer7Days', rolling.used, estimate.bytes, rolling.retryAt, '7d');
         break;
       case 'book.restore': {
         const current = this.restore(installId);
         restore = current && now < current.window_start + 30 * dayMs ? current : { window_start: now, bytes_used: 0 };
-        this.check('books.restore.bytesPer30Days', restore.bytes_used, estimate.bytes, limit, now, restore.window_start + 30 * dayMs);
+        check('books.restore.bytesPer30Days', restore.bytes_used, estimate.bytes, restore.window_start + 30 * dayMs, '30d');
         break;
       }
       case 'book.upload':
-        this.check('books.up.bytesPerDay', today?.upBytes ?? 0, estimate.bytes, limit, now, nextDay);
+        check('books.up.bytesPerDay', today?.upBytes ?? 0, estimate.bytes);
         break;
       case 'calendar':
-        this.check('calendar.callsPerDay', today?.calendarCalls ?? 0, 1, limit, now, nextDay);
+        check('calendar.callsPerDay', today?.calendarCalls ?? 0, 1);
         break;
     }
 
-    this.add(date, usageDelta(op.kind, estimate));
+    const marks = this.thresholdMarks(today, observations, thresholds, installId, restore, now);
+    this.add(date, usageDelta(op.kind, estimate), marks.daily);
     const writes = Number(op.kind === 'shard.write');
     this.sql.exec(`
       UPDATE usage_day SET
@@ -79,6 +102,12 @@ export class SqliteUsage {
         INSERT INTO restore_grants (install_id, window_start, bytes_used) VALUES (?, ?, ?)
         ON CONFLICT(install_id) DO UPDATE SET window_start = excluded.window_start, bytes_used = excluded.bytes_used
       `, installId, restore.window_start, restore.bytes_used + estimate.bytes);
+      if (marks.restore) {
+        this.sql.exec(`
+          INSERT INTO restore_usage_marks (install_id, window_start, crossed) VALUES (?, ?, ?)
+          ON CONFLICT(install_id) DO UPDATE SET window_start = excluded.window_start, crossed = excluded.crossed
+        `, installId, restore.window_start, JSON.stringify(marks.restore));
+      }
     }
     const resId = [date, op.kind, estimate.driveUnits, estimate.bytes, crypto.randomUUID()].join(':');
     this.sql.exec(`
@@ -86,6 +115,21 @@ export class SqliteUsage {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `, resId, date, minute, installId, op.kind, estimate.driveUnits, estimate.bytes, restore?.window_start ?? null);
     return { resId, estimate: { ...estimate } };
+  }
+
+  recordHit(day: string, key: LimitKey) {
+    this.ensureDay(day);
+    const { limit_hits: json } = this.sql.exec<{ limit_hits: string }>(
+      'SELECT limit_hits FROM usage_day WHERE day = ?', day,
+    ).one();
+    const hits = JSON.parse(json) as Partial<Record<LimitKey, number>>;
+    hits[key] = (hits[key] ?? 0) + 1;
+    this.sql.exec('UPDATE usage_day SET limit_hits = ? WHERE day = ?', JSON.stringify(hits), day);
+  }
+
+  dailyTotals(day: string) {
+    const row = this.day(day);
+    return { driveUnits: row?.driveUnits ?? 0, downBytes: row?.downBytes ?? 0 };
   }
 
   commit(resId: string, installId: string, actual: Actual): boolean {
@@ -156,32 +200,61 @@ export class SqliteUsage {
     return { today: totals(day), month: totals(month) };
   }
 
-  private checkDownloads(day: string, now: number, bytes: number, limit: LimitValue, nextDay: number) {
-    const key = 'books.down.bytesPer7Days';
+  private downloadWindow(day: string, now: number, bytes: number, limit: number, nextDay: number) {
     const rows = this.sql.exec<{ day: string; down_bytes: number }>(
       'SELECT day, down_bytes FROM usage_day WHERE day BETWEEN ? AND ? AND down_bytes > 0 ORDER BY day',
       utcDay(now - 6 * dayMs), day,
     ).toArray();
     const used = rows.reduce((sum, row) => sum + row.down_bytes, 0);
-    if (bytes <= 0 || bytes <= limit(key) - used) return;
+    if (bytes <= 0 || bytes <= limit - used) return { used, retryAt: nextDay };
     let remaining = used;
     let retryAt = nextDay;
     for (const row of rows) {
       remaining -= row.down_bytes;
       retryAt = Date.parse(row.day) + 7 * dayMs;
-      if (bytes <= limit(key) - remaining) break;
+      if (bytes <= limit - remaining) break;
     }
-    this.check(key, used, bytes, limit, now, retryAt);
+    return { used, retryAt };
   }
 
-  private check(key: LimitKey, used: number, added: number, limit: LimitValue, now: number, retryAt: number) {
-    if (added > 0 && added > limit(key) - used) {
-      throw new LedgerFailure({ code: 'rate_limited', limit: key, retryAfterSec: Math.max(1, Math.ceil((retryAt - now) / 1000)) });
+  private thresholdMarks(
+    today: UsageRow | undefined, observations: BudgetObservation[], thresholds: readonly number[],
+    installId: string, restore: RestoreRow | undefined, now: number,
+  ) {
+    let daily: Marks | undefined;
+    let restoreMarks: Crossings | undefined;
+    const existing = JSON.parse(today?.marks ?? '{}') as Marks;
+    for (const observation of observations) {
+      const key = observation.key;
+      const current = existing[key];
+      const windowId = observation.window === 'minute' ? Math.floor(now / minuteMs) : Date.parse(utcDay(now));
+      const isRestore = observation.window === '30d' && restore !== undefined;
+      let previous: Crossings = current?.window?.id === windowId ? current.window.crossed : {};
+      if (isRestore) {
+        const row = this.sql.exec<{ crossed: string }>(
+          'SELECT crossed FROM restore_usage_marks WHERE install_id = ? AND window_start = ?', installId, restore.window_start,
+        ).toArray()[0];
+        previous = row ? JSON.parse(row.crossed) as Crossings : {};
+      }
+      const crossed = crossedThresholds(observation, thresholds, previous, now);
+      const points = Object.keys(crossed).map(Number);
+      if (!points.length) continue;
+      const pct = Math.max(current?.pct ?? 0, ...points);
+      const crossedToday = { ...crossed, ...current?.crossed };
+      const windowCrossed = { ...previous, ...crossed };
+      if (isRestore) restoreMarks = windowCrossed;
+      daily ??= { ...existing };
+      daily[key] = {
+        pct, at: current?.pct === pct ? current.at : now,
+        crossed: crossedToday,
+        ...(isRestore ? {} : { window: { id: windowId, crossed: windowCrossed } }),
+      };
     }
+    return { daily, restore: restoreMarks };
   }
 
   private day(day: string) {
-    return this.sql.exec<UsageRow>(`SELECT day, minute, minute_writes, ${selectUsage} FROM usage_day WHERE day = ?`, day).toArray()[0];
+    return this.sql.exec<UsageRow>(`SELECT day, minute, minute_writes, marks, ${selectUsage} FROM usage_day WHERE day = ?`, day).toArray()[0];
   }
 
   private restore(installId: string) {
@@ -199,12 +272,17 @@ export class SqliteUsage {
     return row ? JSON.parse(row.counters) as UsageDeltas : {};
   }
 
-  private add(day: string, delta: UsageDeltas) {
+  private add(day: string, delta: UsageDeltas, marks?: Marks) {
     this.ensureDay(day);
     const entries = keys.filter(key => delta[key] !== undefined);
-    if (!entries.length) return;
+    if (!entries.length && !marks) return;
     const floors = entries.some(key => delta[key]! < 0) ? this.seedFloors(day) : {};
-    const set = entries.map(key => `${columns[key]} = MIN(${Number.MAX_SAFE_INTEGER}, MAX(?, ${columns[key]} + ?))`).join(', ');
-    this.sql.exec(`UPDATE usage_day SET ${set} WHERE day = ?`, ...entries.flatMap(key => [floors[key] ?? 0, delta[key]!]), day);
+    const set = entries.map(key => `${columns[key]} = MIN(${Number.MAX_SAFE_INTEGER}, MAX(?, ${columns[key]} + ?))`);
+    const params: (number | string)[] = entries.flatMap(key => [floors[key] ?? 0, delta[key]!]);
+    if (marks) {
+      set.push('marks = ?');
+      params.push(JSON.stringify(marks));
+    }
+    this.sql.exec(`UPDATE usage_day SET ${set.join(', ')} WHERE day = ?`, ...params, day);
   }
 }
