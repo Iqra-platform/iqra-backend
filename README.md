@@ -32,3 +32,5 @@ The app repository contains the design, contracts under review and milestones. S
 - [E0.1 handoff](docs/work-in-progress/1-foundations/README.md)
 
 For API definitions, validation and loopback mocks, see the [contracts workspace](packages/contracts/README.md).
+
+Device session revocation is handled by [Gateway auth HTTP](gateway/src/http/auth.ts) and the [SQLite Reader Ledger](gateway/src/adapters/cloudflare/ledger/reader-ledger.ts). The [E1.4 handoff](docs/work-in-progress/18-e1-4-revoke-device/README.md) covers browser preflight and verification.

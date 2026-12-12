@@ -73,10 +73,14 @@ async function fixture(diagnostics = false) {
       handler.fetch(new Request(gateway + (all ? '/v1/auth/signout-all' : '/v1/auth/signout'), {
         method: 'POST', headers: { ...headers, Cookie: cookie, Authorization: 'Bearer ' + token, ...custom },
       })),
-    options: (requestedOrigin: string) => handler.fetch(new Request(gateway + '/v1/auth/google', {
+    revokeDevice: (token: string, sid: string, cookie: string, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + '/v1/me/devices/' + sid, {
+        method: 'DELETE', headers: { ...headers, Cookie: cookie, Authorization: 'Bearer ' + token, ...custom },
+      })),
+    options: (requestedOrigin: string, path = '/v1/auth/google', method = 'POST') => handler.fetch(new Request(gateway + path, {
       method: 'OPTIONS', headers: {
-        Origin: requestedOrigin, 'Access-Control-Request-Method': 'POST',
-        'Access-Control-Request-Headers': 'content-type, iqra-install-id, iqra-app-version, x-iqra-csrf',
+        Origin: requestedOrigin, 'Access-Control-Request-Method': method,
+        'Access-Control-Request-Headers': 'authorization, content-type, iqra-install-id, iqra-app-version, x-iqra-csrf',
       },
     })),
   };
@@ -192,6 +196,57 @@ it('keeps distinct readers isolated and clears the cookie on sign-out', async ()
   expect(done.headers.get('Set-Cookie')).toContain('Max-Age=0');
   expect((await app.me(first.accessToken)).status).toBe(401);
   expect((await app.me(other.accessToken, { 'Iqra-Install-Id': 'other-install' })).status).toBe(200);
+});
+
+it('revokes only the selected device and invalidates its current and previous refresh credentials', async () => {
+  const app = await fixture();
+  const secondDevice = { 'Iqra-Install-Id': 'second-install' };
+  const otherDevice = { 'Iqra-Install-Id': 'other-install' };
+  const first = await session(await app.signIn());
+  const second = await session(await app.signIn('no-grant', secondDevice));
+  const other = await session(await app.signIn('other', otherDevice));
+  const targetSid = decodeJwt(second.accessToken).sid as string;
+  const otherSid = decodeJwt(other.accessToken).sid as string;
+  const rotated = await session(await app.refresh(second.cookie, secondDevice));
+
+  const foreign = await app.revokeDevice(first.accessToken, otherSid, first.cookie);
+  expect(foreign.status).toBe(404);
+  expect(await foreign.json()).toEqual({ error: 'not_found' });
+  expect((await app.revokeDevice(first.accessToken, 'invalid-sid', first.cookie)).status).toBe(404);
+  expect((await app.revokeDevice(first.accessToken, targetSid, first.cookie, { 'X-Iqra-Csrf': '' })).status).toBe(403);
+
+  const revoked = await app.revokeDevice(first.accessToken, targetSid, first.cookie);
+  expect(revoked.status).toBe(204);
+  expect(revoked.headers.has('Set-Cookie')).toBe(false);
+  expect((await app.revokeDevice(first.accessToken, targetSid, first.cookie)).status).toBe(204);
+  expect((await app.me(rotated.accessToken, secondDevice)).status).toBe(401);
+  expect((await app.refresh(rotated.cookie, secondDevice)).status).toBe(401);
+  expect((await app.refresh(second.cookie, secondDevice)).status).toBe(401);
+  expect((await app.refresh(first.cookie)).status).toBe(200);
+  expect((await app.me(other.accessToken, otherDevice)).status).toBe(200);
+
+  const resumed = await session(await app.signIn('no-grant', secondDevice));
+  expect(resumed.account?.id).toBe(first.account?.id);
+});
+
+it('allows the DELETE preflight for the exact Dev origin and clears the cookie on self-revocation', async () => {
+  const app = await fixture();
+  const first = await session(await app.signIn());
+  const currentSid = decodeJwt(first.accessToken).sid as string;
+  const path = '/v1/me/devices/' + currentSid;
+  const preflight = await app.options(origin, path, 'DELETE');
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe('DELETE');
+  expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+  expect((await app.options('https://untrusted.example.test', path, 'DELETE')).status).toBe(403);
+  expect((await app.revokeDevice(first.accessToken, currentSid, first.cookie, {
+    Origin: 'https://untrusted.example.test',
+  })).status).toBe(403);
+  const gone = await app.revokeDevice(first.accessToken, currentSid, first.cookie);
+  expect(gone.status).toBe(204);
+  expect(gone.headers.get('Set-Cookie')).toBe('__Host-iqra_rt=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict');
+  expect((await app.me(first.accessToken)).status).toBe(401);
+  expect((await app.refresh(first.cookie)).status).toBe(401);
 });
 
 it('asks for consent when there is no grant and reuses the stored grant on a later sign-in', async () => {

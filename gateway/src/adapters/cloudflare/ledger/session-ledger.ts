@@ -10,6 +10,7 @@ export interface SessionLedger {
   refresh(rk: string, token: string, device: DeviceInfo): Promise<SessionResult>;
   me(rk: string, session: SessionReference): Promise<MeView>;
   signOut(rk: string, session: SessionReference, all: boolean): Promise<void>;
+  revokeDevice(rk: string, session: SessionReference, targetSid: string): Promise<void>;
 }
 
 export function fromNamespace(namespace: DurableObjectNamespace<import('./reader-ledger').ReaderLedger>): SessionLedger {
@@ -18,6 +19,7 @@ export function fromNamespace(namespace: DurableObjectNamespace<import('./reader
     refresh: async (rk, token, device) => unwrap(await namespace.getByName(rk).refresh(rk, token, device)),
     me: async (rk, session) => unwrap(await namespace.getByName(rk).me(session)),
     signOut: async (rk, session, all) => unwrap(await namespace.getByName(rk).signOut(session, all)),
+    revokeDevice: async (rk, session, targetSid) => unwrap(await namespace.getByName(rk).revokeDevice(session, targetSid)),
   };
 }
 

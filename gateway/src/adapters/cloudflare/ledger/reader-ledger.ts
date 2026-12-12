@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { base64url } from 'jose';
 import { limits } from '@iqra/contracts/limits';
 import type { AccountState, DeviceInfo, GatewayEvent, MeView, Plan, SignInInput } from '../../../core/types';
-import { isReaderKey, parseRefreshToken, RefreshTokens } from '../../../core/sessions/refresh-token';
+import { isReaderKey, isSessionId, parseRefreshToken, RefreshTokens } from '../../../core/sessions/refresh-token';
 import { WebCrypto } from '../../crypto/web-crypto';
 import { migrate } from './migrations';
 import type { LedgerReply, SessionReference, SessionResult } from './session-ledger';
@@ -174,10 +174,23 @@ export class ReaderLedger extends DurableObject<unknown> {
       this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out_all' WHERE revoked_at IS NULL", now);
       this.recent.clear();
     } else {
-      this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out' WHERE sid = ?", now, reference.sid);
-      this.recent.delete(reference.sid);
+      this.revokeSession(reference.sid, now);
     }
     return { ok: true, data: undefined };
+  }
+
+  revokeDevice(reference: SessionReference, targetSid: string): LedgerReply<void> {
+    const now = Date.now();
+    if (!this.authorized(reference, now)) return fail('session_revoked');
+    if (!isSessionId(targetSid) || !this.session(targetSid)) return fail('not_found');
+    this.revokeSession(targetSid, now);
+    return { ok: true, data: undefined };
+  }
+
+  private revokeSession(sid: string, now: number) {
+    this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out' WHERE sid = ? AND revoked_at IS NULL",
+      now, sid);
+    this.recent.delete(sid);
   }
 
   private pruneRetries(now: number) {
@@ -222,7 +235,7 @@ export class ReaderLedger extends DurableObject<unknown> {
   }
 }
 
-function fail(error: 'session_revoked' | 'bad_request' | 'consent_required'): { ok: false; error: { code: typeof error } } {
+function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found'): { ok: false; error: { code: typeof error } } {
   return { ok: false, error: { code: error } };
 }
 
