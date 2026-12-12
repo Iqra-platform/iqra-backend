@@ -64,6 +64,34 @@ function decodeUrlBase64(encoded: string) {
 }
 
 describe('Google OAuth', () => {
+  it('uses a native Workers request with manual redirects and rejects an upstream redirect', async () => {
+    const replies = [
+      Response.json({ access_token: 'synthetic-access', expires_in: 600, scope: 'openid', id_token: 'synthetic-id-token' }),
+      Response.redirect('https://redirect.example.test/token', 307),
+    ];
+    const seen: Request[] = [];
+    const http: typeof fetch = async (url, options) => {
+      seen.push(new Request(url, options));
+      const reply = replies.shift();
+      if (!reply) throw new Error('Unexpected outbound request');
+      return reply;
+    };
+    const oauth = new GoogleOAuth(config, http);
+    await expect(oauth.exchange(request.code, redirectUri)).resolves.toMatchObject({
+      accessToken: 'synthetic-access', idToken: 'synthetic-id-token',
+    });
+    await expect(oauth.exchange(request.code, redirectUri)).rejects.toMatchObject({
+      code: 'google_error',
+      diagnostic: { stage: 'token_endpoint', reason: 'unexpected_redirect', upstreamStatus: 307 },
+    });
+    expect(seen).toHaveLength(2);
+    for (const outbound of seen) {
+      expect(outbound.url).toBe('https://oauth2.googleapis.com/token');
+      expect(outbound.method).toBe('POST');
+      expect(outbound.redirect).toBe('manual');
+    }
+  });
+
   it('posts the code, verifies the signed ID token and only hands an encrypted grant to the ledger', async () => {
     const http = provider(Response.json({
       access_token: 'google-access', refresh_token: 'google-refresh', expires_in: 600,
