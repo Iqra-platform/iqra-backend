@@ -1,14 +1,19 @@
 import { DurableObject } from 'cloudflare:workers';
 import { base64url } from 'jose';
-import { limits } from '@iqra/contracts/limits';
+import { limits, type LimitKey } from '@iqra/contracts/limits';
 import { featureError, resolveLimit, type ControlSnapshot, type SwitchKey } from '../../../core/control';
-import type { AccountState, DeviceInfo, GatewayEvent, MeView, Plan, SignInInput } from '../../../core/types';
+import {
+  LedgerFailure, type AccountState, type Actual, type CostedOp, type Ctx, type DeviceInfo,
+  type GatewayEvent, type MeView, type Plan, type Reservation, type SignInInput,
+} from '../../../core/types';
+import { isCostedKind, minuteMs, operationPolicy, utcDay, validActual, type UsageDeltas, type UsageSeed } from '../../../core/usage';
 import { isReaderKey, isSessionId, parseRefreshToken, RefreshTokens } from '../../../core/sessions/refresh-token';
 import { WebCrypto } from '../../crypto/web-crypto';
 import { cachedControl } from '../control/cached-control';
 import type { Control } from '../control/control-object';
 import { migrate } from './migrations';
 import type { LedgerReply, SessionReference, SessionResult } from './session-ledger';
+import { SqliteUsage } from './usage-repository';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -25,7 +30,6 @@ type Session = {
 };
 
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
-type Limit = 'session.maxDevices' | 'session.idleDays' | 'session.accessTtlSec';
 
 type ReaderLedgerEnv = { CONTROL?: DurableObjectNamespace<Control> };
 
@@ -35,6 +39,9 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly tokens = new RefreshTokens(this.crypto);
   private readonly recent = new Map<string, Retry>();
   private readonly settings = cachedControl(this.env.CONTROL);
+  private readonly usage = new SqliteUsage(this.sql);
+  private readonly freeRequests = new Map<string, UsageDeltas>();
+  private syncChecks = { minute: -1, count: 0 };
 
   constructor(ctx: DurableObjectState, env: ReaderLedgerEnv) {
     super(ctx, env);
@@ -86,7 +93,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out'
         WHERE install_id = ? AND revoked_at IS NULL
       `, now, input.device.installId);
-      const max = this.sessionLimit(account.plan, 'session.maxDevices', now, settings);
+      const max = this.numericLimit(account.plan, 'session.maxDevices', now, settings);
       this.sql.exec(`
         UPDATE sessions SET revoked_at = ?, revoke_reason = 'device_limit' WHERE sid IN (
           SELECT sid FROM sessions WHERE revoked_at IS NULL AND expires_at > ?
@@ -158,6 +165,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       return [key, typeof value === 'object' ? [...value] : value];
     }));
     const idle = Number(effectiveLimits['session.idleDays']);
+    this.recordFree(utcDay(now), 'otherRequests');
+    const usage = this.usage.view(now, this.freeRequests);
     this.sql.exec('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE sid = ?',
       now, now + idle * dayMs, reference.sid);
     const devices = this.sql.exec<Pick<Session, 'sid' | 'platform' | 'last_used_at'>>(`
@@ -168,7 +177,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     }));
     return { ok: true, data: {
       account: { id: account.account_id, email: account.email, name: account.name, picture: account.picture },
-      plan: account.plan, state: account.state, until: account.state_until, devices, usageToday: {}, usageMonth: {},
+      plan: account.plan, state: account.state, until: account.state_until, devices,
+      usageToday: usage.today, usageMonth: usage.month,
       limits: effectiveLimits,
     } };
   }
@@ -178,10 +188,80 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const now = Date.now();
     const account = this.authorized(reference, now);
     if (!account) return fail('session_revoked');
-    const error = featureError({
-      state: account.state, until: account.state_until, reason: account.state_reason, plan: account.plan,
-    }, feature, settings, now, this.override(feature, now));
+    const error = this.featureDenied(account, feature, settings, now);
     return error ? { ok: false, error } : { ok: true, data: undefined };
+  }
+
+  async reserve(ctx: Ctx, op: CostedOp): Promise<LedgerReply<Reservation>> {
+    if (!op || !isCostedKind(op.kind) || !validActual(op.estimate)) return fail('bad_request');
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.liveAccount(ctx.sid, ctx.installId, now);
+    if (!account) return fail('session_revoked');
+    const error = this.featureDenied(account, operationPolicy(op.kind).feature, settings, now);
+    if (error) return { ok: false, error };
+
+    return this.usageCommand(() => this.usage.reserve(
+      op, ctx.installId, now, key => this.numericLimit(account.plan, key, now, settings),
+    ));
+  }
+
+  commit(ctx: Ctx, resId: string, actual: Actual): LedgerReply<void> {
+    if (!validActual(actual)) return fail('bad_request');
+    const account = this.liveAccount(ctx.sid, ctx.installId, Date.now());
+    if (!account) return fail('session_revoked');
+    const result = this.usageCommand(() => this.usage.commit(resId, ctx.installId, actual));
+    if (!result.ok) return result;
+    if (result.data) console.warn({ event: 'usage_actual_clamped', requestId: ctx.requestId, accountId: account.account_id });
+    return { ok: true, data: undefined };
+  }
+
+  seedUsage(days: readonly UsageSeed[]): void {
+    this.ctx.storage.transactionSync(() => this.usage.seed(days));
+  }
+
+  async countSyncCheck(ctx: Ctx): Promise<LedgerReply<void>> {
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.liveAccount(ctx.sid, ctx.installId, now);
+    if (!account) return fail('session_revoked');
+    const error = this.featureDenied(account, 'sync.enabled', settings, now);
+    if (error) return { ok: false, error };
+    const minute = Math.floor(now / minuteMs);
+    const count = this.syncChecks.minute === minute ? this.syncChecks.count + 1 : 1;
+    const limit = 'sync.checks.perMinute';
+    if (count > this.numericLimit(account.plan, limit, now, settings)) {
+      return { ok: false, error: { code: 'rate_limited', limit, retryAfterSec: Math.ceil(((minute + 1) * minuteMs - now) / 1000) } };
+    }
+    this.syncChecks = { minute, count };
+    this.recordFree(utcDay(now), 'syncChecks');
+    return { ok: true, data: undefined };
+  }
+
+  private featureDenied(account: Account, feature: SwitchKey | undefined, settings: ControlSnapshot, now: number) {
+    const state = { state: account.state, until: account.state_until, reason: account.state_reason, plan: account.plan };
+    return featureError(state, feature, settings, now, feature && this.override(feature, now));
+  }
+
+  private recordFree(day: string, key: 'syncChecks' | 'otherRequests') {
+    const row = this.freeRequests.get(day) ?? {};
+    row[key] = (row[key] ?? 0) + 1;
+    this.freeRequests.set(day, row);
+  }
+
+  private usageCommand<T>(operation: () => T): LedgerReply<T> {
+    try {
+      const data = this.ctx.storage.transactionSync(() => {
+        const result = operation();
+        this.usage.recordFree(this.freeRequests);
+        return result;
+      });
+      this.freeRequests.clear();
+      return { ok: true, data };
+    } catch (error) {
+      if (error instanceof LedgerFailure) return { ok: false, error: error.detail };
+      throw error;
+    }
   }
 
   signOut(reference: SessionReference, all: boolean): LedgerReply<void> {
@@ -228,10 +308,15 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   }
 
   private authorized(reference: SessionReference, now: number) {
+    const account = this.liveAccount(reference.sid, reference.iid, now);
+    return account?.account_id === reference.sub ? account : undefined;
+  }
+
+  private liveAccount(sid: string, installId: string, now: number) {
     const account = this.account();
-    const row = this.session(reference.sid);
-    return account?.account_id === reference.sub && account.rk === this.ctx.id.name && account.state !== 'deleting'
-      && live(row, now) && row.install_id === reference.iid ? account : undefined;
+    const row = this.session(sid);
+    return account && account.rk === this.ctx.id.name && account.state !== 'deleting'
+      && live(row, now) && row.install_id === installId ? account : undefined;
   }
 
   private override(key: keyof typeof limits, now: number) {
@@ -241,7 +326,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return row && parseOverride(row.value);
   }
 
-  private sessionLimit(plan: Plan, key: Limit, now: number, settings: ControlSnapshot): number {
+  private numericLimit(plan: Plan, key: LimitKey, now: number, settings: ControlSnapshot): number {
     return Number(resolveLimit(key, plan, settings, this.override(key, now)));
   }
 
@@ -249,8 +334,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const issuedAt = Math.floor(now / 1000) * 1000;
     return {
       sid, accountId: account.account_id, plan: account.plan, refreshToken: token, issuedAt,
-      accessExpiresAt: issuedAt + this.sessionLimit(account.plan, 'session.accessTtlSec', now, settings) * 1000,
-      idleDays: this.sessionLimit(account.plan, 'session.idleDays', now, settings),
+      accessExpiresAt: issuedAt + this.numericLimit(account.plan, 'session.accessTtlSec', now, settings) * 1000,
+      idleDays: this.numericLimit(account.plan, 'session.idleDays', now, settings),
     };
   }
 }

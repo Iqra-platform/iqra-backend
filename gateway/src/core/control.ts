@@ -55,7 +55,7 @@ export function resolveLimit(key: LimitKey, plan: Plan, control: ControlSnapshot
 
 export function featureError(
   account: { state: AccountState; until: number | null; reason: string | null; plan: Plan },
-  feature: SwitchKey,
+  feature: SwitchKey | undefined,
   control: ControlSnapshot,
   now: number,
   override?: unknown,
@@ -63,7 +63,7 @@ export function featureError(
   if (account.state === 'blocked' || (account.state === 'suspended' && (account.until === null || account.until > now))) {
     return { code: 'account_suspended', until: account.until, reasonCode: account.reason ?? account.state };
   }
-  if (resolveLimit(feature, account.plan, control, override) === false) {
+  if (feature && resolveLimit(feature, account.plan, control, override) === false) {
     return { code: 'feature_disabled', retryAfterSec: controlCacheMs / 1000 };
   }
 }

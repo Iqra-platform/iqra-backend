@@ -1,12 +1,11 @@
 import { limits, type LimitKey } from '@iqra/contracts/limits';
 import { LedgerFailure, type Actual, type CostedOp, type Plan, type Reservation } from '../../src/core/types';
+import { dayMs, minuteMs, utcDay, validActual } from '../../src/core/usage';
 import type { Ids } from '../../src/ports/services';
 import type { UsageCounter, UsageDelta, UsageRow } from '../../src/ports/ledger-repository';
 import type { MemoryLedgerRepository } from './memory-ledger-repository';
 
-const dayMs = 86_400_000;
-export const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
-const minuteMs = 60_000;
+export { utcDay } from '../../src/core/usage';
 type Check = { limit: LimitKey; used: number; added: number; retryAt: number };
 
 function usageDelta(op: CostedOp, estimate: Actual): UsageDelta {
@@ -20,8 +19,6 @@ function usageDelta(op: CostedOp, estimate: Actual): UsageDelta {
     case 'calendar': return { driveUnits, calendarCalls: 1 };
   }
 }
-
-const validActual = ({ driveUnits, bytes }: Actual) => [driveUnits, bytes].every((n) => Number.isSafeInteger(n) && n >= 0);
 
 export class FakeBudgets {
   private minute = -1;

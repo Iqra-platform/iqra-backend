@@ -36,3 +36,5 @@ For API definitions, validation and loopback mocks, see the [contracts workspace
 Device session revocation is handled by [Gateway auth HTTP](gateway/src/http/auth.ts) and the [SQLite Reader Ledger](gateway/src/adapters/cloudflare/ledger/reader-ledger.ts). The [E1.4 handoff](docs/work-in-progress/18-e1-4-revoke-device/README.md) covers browser preflight and verification.
 
 The [E2.1 handoff](docs/work-in-progress/20-e2-1-reader-control/README.md) documents the local Control binding, internal switches API and Reader Ledger authorization checks.
+
+The [E2.2 handoff](docs/work-in-progress/22-e2-2-usage-budgets/README.md) describes the SQLite usage tables, reserve and settle flow, recovery seeding and quota tests.
