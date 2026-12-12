@@ -5,9 +5,15 @@
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": {
-    "bindings": [{ "name": "READER_LEDGER", "class_name": "ReaderLedger" }]
+    "bindings": [
+      { "name": "READER_LEDGER", "class_name": "ReaderLedger" },
+      { "name": "CONTROL", "class_name": "Control" }
+    ]
   },
-  "migrations": [{ "tag": "reader-ledger-v1", "new_sqlite_classes": ["ReaderLedger"] }],
+  "migrations": [
+    { "tag": "reader-ledger-v1", "new_sqlite_classes": ["ReaderLedger"] },
+    { "tag": "control-v1", "new_sqlite_classes": ["Control"] }
+  ],
   "observability": {
     "enabled": true,
     "traces": {
@@ -18,7 +24,10 @@
     "dev": {
       "name": "iqra-gateway-dev",
       "durable_objects": {
-        "bindings": [{ "name": "READER_LEDGER", "class_name": "ReaderLedger" }]
+        "bindings": [
+          { "name": "READER_LEDGER", "class_name": "ReaderLedger" },
+          { "name": "CONTROL", "class_name": "Control" }
+        ]
       },
       "vars": {
         "AUTH_ENABLED": "false",
