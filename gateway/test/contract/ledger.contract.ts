@@ -63,6 +63,20 @@ export function ledgerContract(name: string, factory: () => LedgerHarness | Prom
       await expect(h.ledger.me(rk, b.ctx())).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
     });
 
+    test('updates a returning profile without changing its account ID or requiring a new Google grant', async () => {
+      const h = await factory();
+      await signIn(h);
+      const input = signInInput(h, deviceB);
+      const result = await h.ledger.signIn(rk, {
+        ...input,
+        profile: { id: 'ea8d8287-8ed0-4dbd-b14f-74c3ab8cd427', email: 'updated@example.test' },
+        grant: undefined,
+      });
+      expect(result.accountId).toBe(accountId);
+      const ctx = { sid: result.sid, installId: deviceB.installId, requestId: 'profile-test', limitsVersion: 1, now: h.now() };
+      expect((await h.ledger.me(rk, ctx)).account).toMatchObject({ id: accountId, email: 'updated@example.test' });
+    });
+
     test('checks feature switches and suspended accounts before charging usage', async () => {
       const h = await factory();
       const a = await signIn(h);

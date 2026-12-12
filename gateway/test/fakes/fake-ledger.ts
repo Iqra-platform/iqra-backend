@@ -116,7 +116,7 @@ export class FakeLedger implements LedgerClient, LedgerMaintenance {
       this.readers.set(rk, reader);
     }
     const current = reader.repo.getAccount();
-    const account: AccountRow = current ?? {
+    const account: AccountRow = current ? { ...current, profile: { ...input.profile, id: current.profile.id } } : {
       profile: input.profile, plan: 'free', state: 'active', until: null, reasonCode: '', createdAt: now,
     };
     this.checkState(account, now);

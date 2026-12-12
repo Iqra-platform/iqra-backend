@@ -54,3 +54,21 @@ export interface OAuthClient {
   refresh(refreshToken: string): Promise<GoogleToken>;
   revoke(token: string): Promise<void>;
 }
+
+export type GoogleIdentity = {
+  subject: string;
+  email: string;
+  name: string | null;
+  picture: string | null;
+};
+
+export interface GoogleIdentityVerifier {
+  verifyIdentity(idToken: string): Promise<GoogleIdentity>;
+}
+
+export class GoogleOAuthFailure extends Error {
+  constructor(readonly code: 'reauth_required' | 'google_error') {
+    super(code);
+    this.name = 'GoogleOAuthFailure';
+  }
+}
