@@ -26,9 +26,12 @@ export class GoogleOAuth implements OAuthClient, GoogleIdentityVerifier {
 
   async exchange(code: string, redirectUri: string) {
     const data = await this.token({ grant_type: 'authorization_code', code, redirect_uri: redirectUri });
-    if (!nonEmpty(data.id_token) || typeof data.scope !== 'string'
+    if (!nonEmpty(data.id_token)) {
+      throw new GoogleOAuthFailure('google_error', { stage: 'token_response', reason: 'missing_id_token' });
+    }
+    if (typeof data.scope !== 'string'
       || (data.refresh_token !== undefined && !nonEmpty(data.refresh_token))) {
-      throw new GoogleOAuthFailure('google_error');
+      throw new GoogleOAuthFailure('google_error', { stage: 'token_response', reason: 'invalid_grant_fields' });
     }
     return {
       ...this.accessToken(data),
@@ -63,11 +66,13 @@ export class GoogleOAuth implements OAuthClient, GoogleIdentityVerifier {
         || code === 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED' || code === 'ERR_JWS_INVALID'
         || code === 'ERR_JWT_INVALID' || code === 'ERR_JOSE_ALG_NOT_ALLOWED'
         || code === 'ERR_JWKS_NO_MATCHING_KEY';
-      throw new GoogleOAuthFailure(invalidToken ? 'reauth_required' : 'google_error');
+      throw new GoogleOAuthFailure(invalidToken ? 'reauth_required' : 'google_error', {
+        stage: 'id_token_verification', reason: invalidToken ? 'invalid_id_token' : 'verification_unavailable',
+      });
     }
     if (payload.aud !== this.config.clientId || !nonEmpty(payload.sub) || !nonEmpty(payload.email) || payload.email_verified !== true
       || (payload.azp !== undefined && payload.azp !== this.config.clientId)) {
-      throw new GoogleOAuthFailure('reauth_required');
+      throw new GoogleOAuthFailure('reauth_required', { stage: 'id_token_verification', reason: 'invalid_id_token' });
     }
     return {
       subject: payload.sub,
@@ -87,40 +92,64 @@ export class GoogleOAuth implements OAuthClient, GoogleIdentityVerifier {
     try {
       body = await response.json();
     } catch {
-      throw new GoogleOAuthFailure('google_error');
+      throw new GoogleOAuthFailure('google_error', {
+        stage: 'token_response', reason: 'invalid_json', upstreamStatus: response.status,
+      });
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new GoogleOAuthFailure('google_error');
+      throw new GoogleOAuthFailure('google_error', {
+        stage: 'token_response', reason: 'invalid_response', upstreamStatus: response.status,
+      });
     }
     const data = body as Record<string, unknown>;
-    if (response.status === 400 && data.error === 'invalid_grant') {
-      throw new GoogleOAuthFailure('reauth_required');
+    if (!response.ok) {
+      const reauth = response.status === 400 && data.error === 'invalid_grant';
+      throw new GoogleOAuthFailure(reauth ? 'reauth_required' : 'google_error', {
+        stage: 'token_endpoint', reason: tokenErrorReason(data.error), upstreamStatus: response.status,
+      });
     }
-    if (!response.ok) throw new GoogleOAuthFailure('google_error');
     return data;
   }
 
   private accessToken(data: Record<string, unknown>): GoogleToken {
     if (!nonEmpty(data.access_token) || typeof data.expires_in !== 'number'
       || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0) {
-      throw new GoogleOAuthFailure('google_error');
+      throw new GoogleOAuthFailure('google_error', { stage: 'token_response', reason: 'invalid_access_token' });
     }
     const expiresAt = this.now() + data.expires_in * 1_000;
-    if (!Number.isSafeInteger(expiresAt)) throw new GoogleOAuthFailure('google_error');
+    if (!Number.isSafeInteger(expiresAt)) {
+      throw new GoogleOAuthFailure('google_error', { stage: 'token_response', reason: 'invalid_access_token' });
+    }
     return { accessToken: data.access_token, expiresAt };
   }
 
   private async post(url: string, fields: Record<string, string>): Promise<Response> {
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
       return await this.request(url, {
         method: 'POST',
         body: new URLSearchParams(fields),
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       });
     } catch {
-      throw new GoogleOAuthFailure('google_error');
+      throw new GoogleOAuthFailure('google_error', {
+        stage: 'token_endpoint', reason: signal.aborted ? 'timeout' : 'request_failed',
+      });
     }
+  }
+}
+
+function tokenErrorReason(error: unknown) {
+  switch (error) {
+    case 'invalid_client':
+    case 'unauthorized_client':
+    case 'redirect_uri_mismatch':
+    case 'invalid_grant':
+    case 'invalid_request':
+      return error;
+    default:
+      return 'provider_rejected';
   }
 }
 

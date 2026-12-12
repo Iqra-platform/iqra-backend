@@ -33,12 +33,13 @@ type Dependencies = {
 };
 
 export class AuthHttp {
-  constructor(private readonly deps: Dependencies) {}
+  constructor(private readonly deps: Dependencies, private readonly googleDiagnostics = false) {}
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const method = sessionMethod(path);
-    const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': crypto.randomUUID(), Vary: 'Origin' });
+    const requestId = crypto.randomUUID();
+    const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
     const origin = request.headers.get('Origin');
     if (origin && this.deps.webOrigins.has(origin)) {
       headers.set('Access-Control-Allow-Origin', origin);
@@ -80,6 +81,9 @@ export class AuthHttp {
       if (origin) headers.set('Set-Cookie', cookie('', 0));
       return new Response(null, { status: 204, headers });
     } catch (error) {
+      if (this.googleDiagnostics && path === '/v1/auth/google' && error instanceof GoogleOAuthFailure && error.diagnostic) {
+        console.warn({ event: 'iqra_google_sign_in_failed', requestId, ...error.diagnostic });
+      }
       const { status, code } = errorResponse(error);
       return Response.json({ error: code }, { status, headers });
     }
