@@ -9,6 +9,7 @@ import { GoogleOAuthFailure } from '../ports/services';
 type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
 type RequestData = { origin: string | null; installId: string; appVersion: string };
 const refreshCookie = '__Host-iqra_rt';
+const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
 const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
@@ -16,7 +17,7 @@ const routes = new Map([
 ]);
 
 export function sessionMethod(path: string) {
-  return routes.get(path);
+  return routes.get(path) ?? (deviceRoute.test(path) ? 'DELETE' : undefined);
 }
 
 class RequestFailure extends Error {
@@ -77,6 +78,13 @@ export class AuthHttp {
       }
 
       if (origin || readRefreshCookie(request)) requireCsrf(request, origin);
+      const device = deviceRoute.exec(path);
+      if (device) {
+        const targetSid = device[1];
+        await this.deps.ledger.revokeDevice(identity.rk, identity, targetSid);
+        if (origin && targetSid === identity.sid) headers.set('Set-Cookie', cookie('', 0));
+        return new Response(null, { status: 204, headers });
+      }
       await this.deps.ledger.signOut(identity.rk, identity, path === '/v1/auth/signout-all');
       if (origin) headers.set('Set-Cookie', cookie('', 0));
       return new Response(null, { status: 204, headers });
@@ -206,6 +214,7 @@ function errorResponse(error: unknown) {
     switch (code) {
       case 'bad_request': return { code, status: 400 };
       case 'consent_required': return { code, status: 409 };
+      case 'not_found': return { code, status: 404 };
       case 'account_suspended': return { code, status: 403 };
       case 'session_revoked':
       case 'token_expired': return { code, status: 401 };
