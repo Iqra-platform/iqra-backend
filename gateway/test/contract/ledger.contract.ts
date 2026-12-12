@@ -94,12 +94,45 @@ export function ledgerContract(name: string, factory: () => LedgerHarness | Prom
       const a = await signIn(h);
       h.advance(3_600_000);
       await expect(h.ledger.me(rk, a.ctx())).rejects.toMatchObject({ detail: { code: 'token_expired' } });
-      const renewed = await h.ledger.refresh(rk, a.refreshToken, deviceA);
+      const [renewed, duplicate] = await Promise.all([
+        h.ledger.refresh(rk, a.refreshToken, deviceA),
+        h.ledger.refresh(rk, a.refreshToken, deviceA),
+      ]);
       expect(renewed.refreshToken).not.toEqual(a.refreshToken);
+      expect(duplicate).toEqual(renewed);
       const renewedCtx = { ...a.ctx(), sid: renewed.sid };
       await expect(h.ledger.me(rk, renewedCtx)).resolves.toMatchObject({ account: { id: accountId } });
+      h.advance(9_999);
+      await expect(h.ledger.refresh(rk, a.refreshToken, deviceA)).resolves.toEqual(renewed);
+      h.advance(1);
       await expect(h.ledger.refresh(rk, a.refreshToken, deviceA)).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
       await expect(h.ledger.me(rk, renewedCtx)).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+    });
+
+    test('revokes a rotated token presented by a different install inside the retry window', async () => {
+      const h = await factory();
+      const a = await signIn(h);
+      const renewed = await h.ledger.refresh(rk, a.refreshToken, deviceA);
+      await expect(h.ledger.refresh(rk, a.refreshToken, deviceB))
+        .rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+      await expect(h.ledger.refresh(rk, renewed.refreshToken, deviceA))
+        .rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+    });
+
+    test('expires an idle session and revokes the least recently used install at the device limit', async () => {
+      const h = await factory();
+      const first = await signIn(h);
+      await h.ledger.admin(rk, { kind: 'overrides', values: { 'session.maxDevices': 2 }, reason: 'synthetic test' });
+      h.advance(1);
+      await signIn(h, deviceB);
+      h.advance(1);
+      const third = { installId: 'third', platform: 'web' } as const;
+      const active = await signIn(h, third);
+      await expect(h.ledger.refresh(rk, first.refreshToken, deviceA))
+        .rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+      h.advance(60 * dayMs);
+      await expect(h.ledger.refresh(rk, active.refreshToken, third))
+        .rejects.toMatchObject({ detail: { code: 'session_revoked' } });
     });
 
     test('reserves before work, adjusts a late settlement once and cannot increase a reservation', async () => {

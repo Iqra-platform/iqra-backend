@@ -1,7 +1,7 @@
 import { limits, type LimitKey } from '@iqra/contracts/limits';
 import {
   LedgerFailure, type Actual, type AdminCommand, type CheckpointResult, type CostedOp, type Ctx,
-  type DeviceInfo, type LedgerExportV1, type Lease, type MeView, type ReadingOperation, type Rk, type ShardCommit, type SignInInput, type SyncState,
+  type DeviceInfo, type LedgerExportV1, type Lease, type MeView, type ReadingOperation, type RefreshResult, type Rk, type ShardCommit, type SignInInput, type SyncState,
 } from '../../src/core/types';
 import type { LedgerClient, LedgerMaintenance } from '../../src/ports/ledger-client';
 import type { AccountRow, SessionRow } from '../../src/ports/ledger-repository';
@@ -12,12 +12,14 @@ import { FakeReadingJournal } from './reading-journal';
 import { FakeClock, FakeIds, RecordingEventSink } from './services';
 
 const dayMs = 86_400_000;
+const refreshRetryWindowMs = 10_000;
 type Reader = {
   repo: MemoryLedgerRepository;
   budgets: FakeBudgets;
   journal: FakeReadingJournal;
   leases: Map<string, Lease & { name: string; sid: string; baseRev: number }>;
   checks: { minute: number; count: number };
+  refreshRetries: Map<string, { previousHash: string; expiresAt: number; result: RefreshResult }>;
   sending: boolean;
   deletion?: { id: string; wipeAppData: boolean };
 };
@@ -88,7 +90,10 @@ export class FakeLedger implements LedgerClient, LedgerMaintenance {
   }
 
   private revoke(reader: Reader, sessions: readonly SessionRow[]) {
-    for (const session of sessions) reader.repo.putSession({ ...session, revoked: true });
+    for (const session of sessions) {
+      reader.refreshRetries.delete(session.sid);
+      reader.repo.putSession({ ...session, revoked: true });
+    }
   }
 
   private issueSession(reader: Reader, account: AccountRow, device: DeviceInfo, now: number, previous?: SessionRow) {
@@ -112,7 +117,15 @@ export class FakeLedger implements LedgerClient, LedgerMaintenance {
     if (!reader && !input.grant) throw new LedgerFailure({ code: 'consent_required' });
     if (!reader) {
       const repo = new MemoryLedgerRepository(this.ids.next());
-      reader = { repo, budgets: new FakeBudgets(repo, this.ids, rk), journal: new FakeReadingJournal(repo, this.ids), leases: new Map(), checks: { minute: -1, count: 0 }, sending: false };
+      reader = {
+        repo,
+        budgets: new FakeBudgets(repo, this.ids, rk),
+        journal: new FakeReadingJournal(repo, this.ids),
+        leases: new Map(),
+        checks: { minute: -1, count: 0 },
+        refreshRetries: new Map(),
+        sending: false,
+      };
       this.readers.set(rk, reader);
     }
     const current = reader.repo.getAccount();
@@ -143,14 +156,26 @@ export class FakeLedger implements LedgerClient, LedgerMaintenance {
     this.checkState(account, now);
     const hash = 'fake:' + token;
     const sessions = reader.repo.listSessions();
+    for (const [sid, retry] of reader.refreshRetries) {
+      if (retry.expiresAt <= now) reader.refreshRetries.delete(sid);
+    }
     const old = sessions.find((row) => row.priorRefreshHashes.includes(hash));
     if (old) {
+      const retry = reader.refreshRetries.get(old.sid);
+      if (retry?.previousHash === hash && !old.revoked && old.expiresAt > now
+        && old.installId === device.installId && old.platform === device.platform) {
+        return { ...retry.result };
+      }
       this.revoke(reader, [old]);
       throw new LedgerFailure({ code: 'session_revoked' });
     }
     const live = this.liveSession(sessions.find((row) => row.refreshHash === hash), device.installId, now);
     if (live.platform !== device.platform) throw new LedgerFailure({ code: 'session_revoked' });
-    return this.issueSession(reader, account, device, now, live);
+    const result = this.issueSession(reader, account, device, now, live);
+    reader.refreshRetries.set(live.sid, {
+      previousHash: hash, expiresAt: now + refreshRetryWindowMs, result: { ...result },
+    });
+    return result;
   }
 
   async signOut(rk: Rk, ctx: Ctx, scope: 'this' | 'all') {
