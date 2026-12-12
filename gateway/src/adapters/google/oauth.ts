@@ -125,11 +125,12 @@ export class GoogleOAuth implements OAuthClient, GoogleIdentityVerifier {
 
   private async post(url: string, fields: Record<string, string>): Promise<Response> {
     const signal = AbortSignal.timeout(timeoutMs);
+    let response: Response;
     try {
-      return await this.request(url, {
+      response = await this.request(url, {
         method: 'POST',
         body: new URLSearchParams(fields),
-        redirect: 'error',
+        redirect: 'manual',
         signal,
       });
     } catch {
@@ -137,6 +138,12 @@ export class GoogleOAuth implements OAuthClient, GoogleIdentityVerifier {
         stage: 'token_endpoint', reason: signal.aborted ? 'timeout' : 'request_failed',
       });
     }
+    if (response.status >= 300 && response.status < 400) {
+      throw new GoogleOAuthFailure('google_error', {
+        stage: 'token_endpoint', reason: 'unexpected_redirect', upstreamStatus: response.status,
+      });
+    }
+    return response;
   }
 }
 

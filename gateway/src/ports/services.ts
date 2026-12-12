@@ -68,7 +68,7 @@ export interface GoogleIdentityVerifier {
 
 type GoogleOAuthDiagnostic = {
   stage: 'token_endpoint' | 'token_response' | 'id_token_verification';
-  reason: 'timeout' | 'request_failed' | 'invalid_json' | 'invalid_response'
+  reason: 'timeout' | 'request_failed' | 'unexpected_redirect' | 'invalid_json' | 'invalid_response'
     | 'invalid_client' | 'unauthorized_client' | 'redirect_uri_mismatch' | 'invalid_grant'
     | 'invalid_request' | 'provider_rejected' | 'missing_id_token' | 'invalid_grant_fields'
     | 'invalid_access_token' | 'invalid_id_token' | 'verification_unavailable';
