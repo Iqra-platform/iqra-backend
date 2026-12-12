@@ -12,5 +12,8 @@
     "@types/node": "24",
     "vitest": "4.1.12",
     "wrangler": "4.107.0"
+  },
+  "dependencies": {
+    "@iqra/contracts": "0.0.0"
   }
 }
