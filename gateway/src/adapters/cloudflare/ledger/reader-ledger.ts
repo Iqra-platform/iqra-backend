@@ -16,6 +16,8 @@ import { migrate } from './migrations';
 import type { LedgerReply, SessionReference, SessionResult } from './session-ledger';
 import { BudgetLimitFailure, SqliteUsage } from './usage-repository';
 import { SqliteProtection } from './protection-repository';
+import { LedgerAlarm } from './alarm';
+import { QueueEventSink } from '../queue/producer';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -34,7 +36,7 @@ type Session = {
 
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
 
-type ReaderLedgerEnv = { CONTROL?: DurableObjectNamespace<Control> };
+type ReaderLedgerEnv = { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent> };
 
 export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly sql = this.ctx.storage.sql;
@@ -45,11 +47,30 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly usage = new SqliteUsage(this.sql);
   private readonly protection = new SqliteProtection(this.sql, now => this.eventId(now));
   private readonly freeRequests = new Map<string, UsageDeltas>();
+  private readonly maintenance = this.env.CP_INBOX && new LedgerAlarm({
+    storage: this.ctx.storage,
+    usage: this.usage,
+    sink: new QueueEventSink(this.env.CP_INBOX),
+    account: () => this.account(),
+    eventId: now => this.eventId(now),
+    flushFree: () => this.usage.recordFree(this.freeRequests),
+    freeFlushed: () => this.freeRequests.clear(),
+    expireAccount: now => {
+      const account = this.account();
+      if (account && protectionExpired(account.state, account.state_until, now)) this.protection.expire(account, now);
+    },
+    waitUntil: write => this.ctx.waitUntil(write),
+  });
   private syncChecks = { minute: -1, count: 0 };
 
   constructor(ctx: DurableObjectState, env: ReaderLedgerEnv) {
     super(ctx, env);
     migrate(ctx.storage);
+    if (this.maintenance) ctx.storage.transactionSync(() => this.maintenance?.schedule());
+  }
+
+  async alarm(): Promise<void> {
+    await this.maintenance?.run();
   }
 
   async signIn(rk: string, input: SignInInput): Promise<LedgerReply<SessionResult>> {
@@ -111,6 +132,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `, sid, input.device.installId, input.device.platform, input.device.appVersion ?? '', hash, now, now,
       now + session.idleDays * dayMs);
+      this.maintenance?.schedule();
       return { ok: true, data: session };
     });
   }
@@ -132,6 +154,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         const retry = this.recent.get(row.sid);
         if (sameDevice && retry && equalHash(retry.priorHash, hash)) return { ok: true, data: { session: retry.session } };
         this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'token_reuse' WHERE sid = ?", now, row.sid);
+        this.maintenance?.schedule();
         revoked = true;
         return fail('session_revoked');
       }
@@ -142,6 +165,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         UPDATE sessions SET prev_refresh_hash = refresh_hash, refresh_hash = ?, app_version = ?,
           last_used_at = ?, expires_at = ? WHERE sid = ?
       `, Uint8Array.from(next.hash).buffer, device.appVersion ?? '', now, now + session.idleDays * dayMs, row.sid);
+      this.maintenance?.schedule();
       return { ok: true, data: { session, retry: { priorHash: row.refresh_hash, deadline: now + retryWindowMs, session } } };
     });
     if (revoked) this.recent.delete(parts.sid);
@@ -170,10 +194,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       return [key, typeof value === 'object' ? [...value] : value];
     }));
     const idle = Number(effectiveLimits['session.idleDays']);
-    this.recordFree(utcDay(now), 'otherRequests');
+    this.ctx.storage.transactionSync(() => {
+      this.recordFree(utcDay(now), 'otherRequests');
+      this.sql.exec('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE sid = ?',
+        now, now + idle * dayMs, reference.sid);
+      this.maintenance?.schedule();
+    });
     const usage = this.usage.view(now, this.freeRequests);
-    this.sql.exec('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE sid = ?',
-      now, now + idle * dayMs, reference.sid);
     const devices = this.sql.exec<Pick<Session, 'sid' | 'platform' | 'last_used_at'>>(`
       SELECT sid, platform, last_used_at FROM sessions WHERE revoked_at IS NULL AND expires_at > ?
       ORDER BY last_used_at DESC, sid
@@ -232,7 +259,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   }
 
   seedUsage(days: readonly UsageSeed[]): void {
-    this.ctx.storage.transactionSync(() => this.usage.seed(days));
+    this.ctx.storage.transactionSync(() => {
+      this.usage.seed(days, Date.now());
+      this.maintenance?.schedule();
+    });
   }
 
   async countSyncCheck(ctx: Ctx): Promise<LedgerReply<void>> {
@@ -252,7 +282,12 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       return hit.ok ? { ok: false, error: new BudgetLimitFailure(observation, now).detail } : hit;
     }
     this.syncChecks = { minute, count };
-    this.recordFree(utcDay(now), 'syncChecks');
+    if (this.maintenance) {
+      this.ctx.storage.transactionSync(() => {
+        this.recordFree(utcDay(now), 'syncChecks');
+        this.maintenance?.schedule();
+      });
+    } else this.recordFree(utcDay(now), 'syncChecks');
     return { ok: true, data: undefined };
   }
 
@@ -274,6 +309,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   }
 
   private recordFree(day: string, key: 'syncChecks' | 'otherRequests') {
+    if (this.maintenance && this.usage.startFreeDay(day, key)) return;
     const row = this.freeRequests.get(day) ?? {};
     row[key] = (row[key] ?? 0) + 1;
     this.freeRequests.set(day, row);
@@ -284,6 +320,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       const data = this.ctx.storage.transactionSync(() => {
         const result = operation();
         this.usage.recordFree(this.freeRequests);
+        this.maintenance?.schedule();
         return result;
       });
       this.freeRequests.clear();
@@ -297,12 +334,15 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   signOut(reference: SessionReference, all: boolean): LedgerReply<void> {
     const now = Date.now();
     if (!this.authorized(reference, now)) return fail('session_revoked');
-    if (all) {
-      this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out_all' WHERE revoked_at IS NULL", now);
-      this.recent.clear();
-    } else {
-      this.revokeSession(reference.sid, now);
-    }
+    this.ctx.storage.transactionSync(() => {
+      if (all) {
+        this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out_all' WHERE revoked_at IS NULL", now);
+        this.recent.clear();
+      } else {
+        this.revokeSession(reference.sid, now);
+      }
+      this.maintenance?.schedule();
+    });
     return { ok: true, data: undefined };
   }
 
@@ -310,7 +350,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const now = Date.now();
     if (!this.authorized(reference, now)) return fail('session_revoked');
     if (!isSessionId(targetSid) || !this.session(targetSid)) return fail('not_found');
-    this.revokeSession(targetSid, now);
+    this.ctx.storage.transactionSync(() => {
+      this.revokeSession(targetSid, now);
+      this.maintenance?.schedule();
+    });
     return { ok: true, data: undefined };
   }
 
@@ -349,7 +392,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     if (!account || account.rk !== this.ctx.id.name || account.state === 'deleting'
       || !live(row, now) || row.install_id !== installId) return undefined;
     if (protectionExpired(account.state, account.state_until, now)) {
-      this.ctx.storage.transactionSync(() => this.protection.expire(account, now));
+      this.ctx.storage.transactionSync(() => {
+        this.protection.expire(account, now);
+        this.maintenance?.schedule();
+      });
       return { ...account, state: 'active' as const, state_until: null, state_reason: null, ladder_hour: null, ladder_events: 0 };
     }
     return account;

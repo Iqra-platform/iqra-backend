@@ -1,11 +1,10 @@
-import { base64url } from 'jose';
 import { controlObjectName, type Control } from '../adapters/cloudflare/control/control-object';
+import { canonicalServiceRequest, serviceKey } from '../adapters/crypto/service-signature';
 import { parseControlPatch } from '../core/control';
 
 export const controlPath = '/internal/switches';
 const maxBodyBytes = 32_768;
 const maxSkewSeconds = 300;
-const encoder = new TextEncoder();
 
 export type ControlEnv = {
   CONTROL?: DurableObjectNamespace<Control>;
@@ -40,18 +39,14 @@ export async function signedPut(request: Request, secret: string | undefined, ap
   try {
     const body = await readBody(request);
     if (!body) return Response.json({ error: 'bad_request' }, { status: 400, headers });
-    const bytes = Uint8Array.from(base64url.decode(secret));
-    if (bytes.length !== 32) throw new Error('Invalid control signing key length');
-    const key = await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body));
-    const bodyHash = toHex(digest);
-    const signed = encoder.encode([match[1], 'PUT', new URL(request.url).pathname, bodyHash].join('\n'));
-    if (!await crypto.subtle.verify('HMAC', key, fromHex(match[2]), signed)) {
+    const key = await serviceKey(secret, 'verify');
+    const signed = await canonicalServiceRequest(match[1], 'PUT', new URL(request.url).pathname, body);
+    if (!await crypto.subtle.verify('HMAC', key, fromHex(match[2]), signed.bytes)) {
       return Response.json({ error: 'session_revoked' }, { status: 401, headers });
     }
 
     const applied = await apply(parseJson(body), {
-      id: Number(match[1]) + ':' + bodyHash,
+      id: Number(match[1]) + ':' + signed.bodyHash,
       now: Math.floor(now / 1000),
       expiresAt: Number(match[1]) + maxSkewSeconds,
     });
@@ -90,10 +85,6 @@ function parseJson(body: Uint8Array): unknown {
   } catch {
     return null;
   }
-}
-
-function toHex(bytes: Uint8Array) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function fromHex(hex: string) {

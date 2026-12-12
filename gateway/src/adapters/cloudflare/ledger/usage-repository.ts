@@ -1,5 +1,5 @@
 import type { LimitKey } from '@iqra/contracts/limits';
-import { LedgerFailure, type Actual, type CostedOp, type Reservation } from '../../../core/types';
+import { LedgerFailure, type Actual, type CostedOp, type GatewayEvent, type Reservation } from '../../../core/types';
 import { crossedThresholds, type BudgetObservation, type Window } from '../../../core/protection';
 import {
   dayMs, minuteMs, utcDay, utcMonth, usageDelta,
@@ -34,6 +34,8 @@ const selectUsage = keys.map(key => `${columns[key]} AS ${key}`).join(', ');
 type Crossings = Record<string, number>;
 type Mark = { pct: number; at: number; crossed?: Crossings; window?: { id: number; crossed: Crossings } };
 type Marks = Partial<Record<LimitKey, Mark>>;
+type DailyEvent = Extract<GatewayEvent, { kind: 'usage.daily' }>;
+type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | UsageMetric>;
 
 export class BudgetLimitFailure extends LedgerFailure {
   constructor(readonly observation: BudgetObservation, now: number) {
@@ -162,9 +164,13 @@ export class SqliteUsage {
     return billed.driveUnits !== actual.driveUnits || billed.bytes !== actual.bytes;
   }
 
-  seed(days: readonly UsageSeed[]) {
+  seed(days: readonly UsageSeed[], recoveredAt?: number) {
     for (const day of days) {
-      this.ensureDay(day.day);
+      if (recoveredAt !== undefined && day.day < utcDay(recoveredAt)) {
+        this.sql.exec('INSERT INTO usage_day (day, reported_at) VALUES (?, ?) ON CONFLICT(day) DO NOTHING', day.day, recoveredAt);
+      } else {
+        this.ensureDay(day.day);
+      }
       const floors = this.seedFloors(day.day);
       for (const key of keys) {
         const value = day[key];
@@ -181,6 +187,30 @@ export class SqliteUsage {
 
   recordFree(days: Iterable<[string, UsageDeltas]>) {
     for (const [day, delta] of days) this.add(day, delta);
+  }
+
+  startFreeDay(day: string, key: 'syncChecks' | 'otherRequests'): boolean {
+    return this.sql.exec(
+      `INSERT INTO usage_day (day, ${columns[key]}) VALUES (?, 1) ON CONFLICT(day) DO NOTHING RETURNING day`, day,
+    ).toArray().length > 0;
+  }
+
+  pendingDays(cutoff?: string, max = 100): string[] {
+    return this.sql.exec<{ day: string }>(`
+      SELECT day FROM usage_day
+      WHERE reported_at IS NULL AND (? IS NULL OR day <= ?)
+        AND NOT EXISTS (SELECT 1 FROM daily_outbox WHERE daily_outbox.day = usage_day.day)
+      ORDER BY day LIMIT ?
+    `, cutoff ?? null, cutoff ?? null, max).toArray().map(row => row.day);
+  }
+
+  report(day: string): DailyUsage {
+    const { marks, limit_hits, ...usage } = this.sql.exec<
+      { day: string; marks: string; limit_hits: string } & Record<UsageMetric, number>
+    >(`SELECT day, marks, limit_hits, ${selectUsage} FROM usage_day WHERE day = ?`, day).one();
+    const summary = Object.entries(JSON.parse(marks) as Record<string, Mark>)
+      .map(([key, { pct, at }]) => [key, { pct, at }]);
+    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'] };
   }
 
   view(now: number, pending: ReadonlyMap<string, UsageDeltas>) {
