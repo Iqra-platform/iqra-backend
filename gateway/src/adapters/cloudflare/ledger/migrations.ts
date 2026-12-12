@@ -139,6 +139,16 @@ export function migrate(storage: DurableObjectStorage) {
           window_start INTEGER NOT NULL,
           crossed TEXT NOT NULL
         ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS outbox_delivery_by_time ON outbox(next_at, created_at, id);
+        CREATE TABLE IF NOT EXISTS daily_outbox (
+          day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
+          event_id TEXT NOT NULL UNIQUE REFERENCES outbox(id) ON DELETE CASCADE
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS maintenance_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          alarm_at INTEGER,
+          last_pruned_use INTEGER
+        );
     `);
   });
 }

@@ -40,3 +40,5 @@ The [E2.1 handoff](docs/work-in-progress/20-e2-1-reader-control/README.md) docum
 The [E2.2 handoff](docs/work-in-progress/22-e2-2-usage-budgets/README.md) describes the SQLite usage tables, reserve and settle flow, recovery seeding and quota tests.
 
 The [E2.3 handoff](docs/work-in-progress/24-e2-3-protection/README.md) covers threshold evidence and the automatic throttle and suspension rules.
+
+The [E2.4 handoff](docs/work-in-progress/26-e2-4-ledger-outbox/README.md) covers Alarm scheduling, SQLite retry state, daily reports and signed Queue forwarding.
