@@ -1,0 +1,211 @@
+import type { operations } from '@iqra/contracts/gateway-public';
+import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger/session-ledger';
+import type { AccessJwt } from '../adapters/crypto/access-jwt';
+import type { GoogleSignIn } from '../core/auth/google-sign-in';
+import { parseRefreshToken } from '../core/sessions/refresh-token';
+import { LedgerFailure } from '../core/types';
+import { GoogleOAuthFailure } from '../ports/services';
+
+type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
+type RequestData = { origin: string | null; installId: string; appVersion: string };
+const refreshCookie = '__Host-iqra_rt';
+const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor'];
+const routes = new Map([
+  ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
+  ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'],
+]);
+
+export function sessionMethod(path: string) {
+  return routes.get(path);
+}
+
+class RequestFailure extends Error {
+  constructor(readonly code: 'bad_request' | 'csrf_failed' | 'session_revoked', readonly status: number) {
+    super(code);
+  }
+}
+
+type Dependencies = {
+  ledger: SessionLedger;
+  jwt: AccessJwt;
+  google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
+  webOrigins: ReadonlySet<string>;
+};
+
+export class AuthHttp {
+  constructor(private readonly deps: Dependencies) {}
+
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    const method = sessionMethod(path);
+    const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': crypto.randomUUID(), Vary: 'Origin' });
+    const origin = request.headers.get('Origin');
+    if (origin && this.deps.webOrigins.has(origin)) {
+      headers.set('Access-Control-Allow-Origin', origin);
+      headers.set('Access-Control-Allow-Credentials', 'true');
+      headers.set('Access-Control-Expose-Headers', 'Iqra-Request-Id');
+    }
+
+    try {
+      if (!method) return new Response(null, { status: 404, headers });
+      if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
+      if (request.method === 'OPTIONS') {
+        const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
+        if (!origin || request.headers.get('Access-Control-Request-Method') !== method
+          || requestedHeaders.some(header => !allowHeaders.includes(header.trim().toLowerCase()))) throw forbidden();
+        headers.set('Access-Control-Allow-Methods', method);
+        headers.set('Access-Control-Allow-Headers', allowHeaders.join(', '));
+        headers.set('Access-Control-Max-Age', '600');
+        return new Response(null, { status: 204, headers });
+      }
+      if (request.method !== method) {
+        headers.set('Allow', method);
+        return new Response(null, { status: 405, headers });
+      }
+
+      const installId = validHeader(request.headers.get('Iqra-Install-Id'), 256);
+      const appVersion = validHeader(request.headers.get('Iqra-App-Version'), 128);
+      const data = { installId, appVersion, origin };
+      if (path === '/v1/auth/google') return await this.signIn(request, data, headers);
+      if (path === '/v1/auth/refresh') return await this.refresh(request, data, headers);
+      const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') ?? '');
+      if (!match || match[1].length > 4096) throw revoked();
+      const identity = await this.deps.jwt.verify(match[1], installId);
+      if (path === '/v1/me') {
+        return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
+      }
+
+      if (origin || readRefreshCookie(request)) requireCsrf(request, origin);
+      await this.deps.ledger.signOut(identity.rk, identity, path === '/v1/auth/signout-all');
+      if (origin) headers.set('Set-Cookie', cookie('', 0));
+      return new Response(null, { status: 204, headers });
+    } catch (error) {
+      const { status, code } = errorResponse(error);
+      return Response.json({ error: code }, { status, headers });
+    }
+  }
+
+  private async signIn(request: Request, data: RequestData, headers: Headers) {
+    const body = await readJson(request);
+    const { code, platform, redirectUri, appVersion } = body;
+    if (Object.keys(body).length !== 4 || !nonEmptyString(code) || !nonEmptyString(redirectUri)
+      || (platform !== 'web' && platform !== 'android') || appVersion !== data.appVersion) throw badRequest();
+    if (platform === 'web') {
+      requireCsrf(request, data.origin);
+      if (redirectUri !== data.origin) throw badRequest();
+    } else if (data.origin) {
+      throw forbidden();
+    }
+    const input: SignInRequest = { code, platform, redirectUri, appVersion };
+    const { rk, session, profile } = await this.deps.google.execute(input, data.installId, null);
+    const view = await this.deps.ledger.me(rk, { sid: session.sid, iid: data.installId, sub: profile.id });
+    const pair = await this.tokens(rk, session, data.installId, platform === 'web', headers);
+    return Response.json({ ...pair, account: profile, plan: session.plan, limits: view.limits }, { headers });
+  }
+
+  private async refresh(request: Request, data: RequestData, headers: Headers) {
+    const webToken = readRefreshCookie(request);
+    let token: string;
+    const isWeb = webToken !== null;
+    if (isWeb) {
+      requireCsrf(request, data.origin);
+      token = webToken;
+    } else {
+      if (data.origin) throw revoked();
+      const body = await readJson(request);
+      if (Object.keys(body).length !== 1 || !nonEmptyString(body.refreshToken)) throw badRequest();
+      token = body.refreshToken;
+    }
+    const parts = parseRefreshToken(token);
+    if (!parts) throw revoked();
+    const session = await this.deps.ledger.refresh(parts.rk, token, {
+      installId: data.installId, appVersion: data.appVersion, platform: isWeb ? 'web' : 'android',
+    });
+    return Response.json(await this.tokens(parts.rk, session, data.installId, isWeb, headers), { headers });
+  }
+
+  private async tokens(rk: string, session: SessionResult, installId: string, web: boolean, headers: Headers) {
+    const expiresIn = (session.accessExpiresAt - session.issuedAt) / 1000;
+    const accessToken = await this.deps.jwt.issue({
+      sub: session.accountId, rk, sid: session.sid, iid: installId, plan: session.plan,
+    }, expiresIn, session.issuedAt);
+    if (web) {
+      headers.set('Set-Cookie', cookie(session.refreshToken, session.idleDays * 86_400));
+      return { accessToken, expiresIn };
+    }
+    return { accessToken, expiresIn, refreshToken: session.refreshToken };
+  }
+}
+
+function validHeader(value: string | null, max: number): string {
+  if (!value || value.length > max || /[\s,]/.test(value)) throw badRequest();
+  return value;
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' || !request.body) {
+    throw badRequest();
+  }
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0;
+  let json = '';
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 8192) {
+        void reader.cancel().catch(() => undefined);
+        throw badRequest();
+      }
+      json += decoder.decode(part.value, { stream: true });
+    }
+    const value: unknown = JSON.parse(json + decoder.decode());
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest();
+    return value as Record<string, unknown>;
+  } catch {
+    throw badRequest();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function requireCsrf(request: Request, origin: string | null) {
+  if (!origin || request.headers.get('X-Iqra-Csrf') !== '1') throw forbidden();
+}
+
+function readRefreshCookie(request: Request) {
+  const pieces = request.headers.get('Cookie')?.split(';') ?? [];
+  const matches = pieces.map(piece => piece.trim()).filter(piece => piece.startsWith(refreshCookie + '='));
+  if (matches.length > 1) throw badRequest();
+  return matches.length === 0 ? null : matches[0].slice(refreshCookie.length + 1);
+}
+
+function cookie(token: string, maxAge: number) {
+  return refreshCookie + '=' + token + '; Path=/; Max-Age=' + maxAge + '; Secure; HttpOnly; SameSite=Strict';
+}
+
+function badRequest() { return new RequestFailure('bad_request', 400); }
+function forbidden() { return new RequestFailure('csrf_failed', 403); }
+function revoked() { return new RequestFailure('session_revoked', 401); }
+
+function errorResponse(error: unknown) {
+  if (error instanceof RequestFailure) return { code: error.code, status: error.status };
+  if (error instanceof GoogleOAuthFailure) return { code: error.code, status: error.code === 'reauth_required' ? 401 : 502 };
+  if (error instanceof LedgerFailure) {
+    const code = error.detail.code;
+    switch (code) {
+      case 'bad_request': return { code, status: 400 };
+      case 'consent_required': return { code, status: 409 };
+      case 'account_suspended': return { code, status: 403 };
+      case 'session_revoked':
+      case 'token_expired': return { code, status: 401 };
+    }
+  }
+  return { code: 'busy', status: 503 };
+}

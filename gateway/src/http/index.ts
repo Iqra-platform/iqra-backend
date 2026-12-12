@@ -1,11 +1,29 @@
+import { sessionMethod } from './auth';
+import { buildAuth, type AuthEnv } from './auth-runtime';
+
+export { ReaderLedger } from '../adapters/cloudflare/ledger/reader-ledger';
+
+let auth: ReturnType<typeof buildAuth> | undefined;
+let lastAuthEnv: AuthEnv | undefined;
+
 export default {
-  fetch(request: Request): Response {
-    if (new URL(request.url).pathname !== '/v1/health') {
-      return new Response(null, { status: 404 });
+  async fetch(request: Request, env: AuthEnv): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path === '/v1/health') {
+      if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+      return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
     }
-    if (request.method !== 'GET') {
-      return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+    if (!sessionMethod(path)) return new Response(null, { status: 404 });
+    try {
+      if (!auth || lastAuthEnv !== env) {
+        lastAuthEnv = env;
+        auth = buildAuth(env);
+      }
+      const handler = await auth;
+      if (handler) return handler.fetch(request);
+    } catch {
+      auth = undefined;
     }
-    return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
+    return Response.json({ error: 'busy' }, { status: 503, headers: { 'Cache-Control': 'no-store', 'Iqra-Request-Id': crypto.randomUUID() } });
   },
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<AuthEnv>;

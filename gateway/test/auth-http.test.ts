@@ -1,0 +1,191 @@
+/// <reference types="@cloudflare/vitest-pool-workers/types" />
+import { env, exports } from 'cloudflare:workers';
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { base64url, decodeJwt, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
+import { beforeAll, expect, it, vi } from 'vitest';
+import { buildAuth } from '../src/http/auth-runtime';
+
+const origin = 'https://dev-app.example.test';
+const gateway = 'https://dev-gateway.example.test';
+const clientId = 'synthetic-google-client';
+const version = '2.0.0-dev';
+const grant = 'synthetic-google-refresh';
+let googleKey: CryptoKey;
+let googleJwk: Awaited<ReturnType<typeof exportJWK>>;
+let pkcs8: string;
+let spki: string;
+
+beforeAll(async () => {
+  const google = await generateKeyPair('RS256', { extractable: true });
+  const iqra = await generateKeyPair('Ed25519', { extractable: true });
+  googleKey = google.privateKey;
+  googleJwk = { ...await exportJWK(google.publicKey), kid: 'g1', alg: 'RS256' };
+  pkcs8 = await exportPKCS8(iqra.privateKey);
+  spki = await exportSPKI(iqra.publicKey);
+});
+
+async function fixture() {
+  const key = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
+  const prefix = crypto.randomUUID();
+  const google = vi.fn<typeof fetch>(async (resource, init) => {
+    if (String(resource) === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [googleJwk] });
+    if (String(resource) !== 'https://oauth2.googleapis.com/token') throw new Error('Unexpected Google URL');
+    const body = init?.body as URLSearchParams;
+    if (body.get('redirect_uri') !== origin) return Response.json({ error: 'invalid_grant' }, { status: 400 });
+    const code = body.get('code');
+    const subject = prefix + (code === 'other' ? '-other' : '-reader');
+    const idToken = await new SignJWT({ email: 'synthetic@example.test', email_verified: true, name: 'Reader' })
+      .setProtectedHeader({ alg: 'RS256', kid: 'g1' }).setIssuer('https://accounts.google.com')
+      .setAudience(clientId).setSubject(subject).setIssuedAt().setExpirationTime('5m').sign(googleKey);
+    return Response.json({
+      access_token: 'synthetic-google-access', expires_in: 3600, scope: 'openid email drive.file',
+      id_token: idToken, ...(code === 'no-grant' ? {} : { refresh_token: grant }),
+    });
+  });
+  const handler = await buildAuth({
+    READER_LEDGER: env.READER_LEDGER, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
+    AUTH_JWT_ISSUER: gateway, AUTH_JWT_AUDIENCE: 'iqra-dev-test', GOOGLE_CLIENT_ID: clientId,
+    GOOGLE_CLIENT_SECRET: 'synthetic-secret', ROUTING_SECRET: key, TOKEN_KEY_v1: key,
+    JWT_ED25519_v1: pkcs8, JWT_ED25519_PUBLIC_KEYS: JSON.stringify({ v1: spki }),
+  }, google);
+  if (!handler) throw new Error('Fixture auth did not start');
+  const headers = { Origin: origin, 'Iqra-Install-Id': 'reader-install', 'Iqra-App-Version': version, 'X-Iqra-Csrf': '1' };
+  return {
+    google,
+    readerKey: async () => {
+      const hmac = await crypto.subtle.importKey('raw', Uint8Array.from(base64url.decode(key)),
+        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const digest = await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode(prefix + '-reader'));
+      return base64url.encode(new Uint8Array(digest)).slice(0, 22);
+    },
+    signIn: (code = 'initial', custom: Record<string, string> = {}) => handler.fetch(new Request(gateway + '/v1/auth/google', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', ...custom },
+      body: JSON.stringify({ code, platform: 'web', redirectUri: origin, appVersion: version }),
+    })),
+    refresh: (cookie: string, custom: Record<string, string> = {}) => handler.fetch(new Request(gateway + '/v1/auth/refresh', {
+      method: 'POST', headers: { ...headers, Cookie: cookie, ...custom },
+    })),
+    me: (token: string, custom: Record<string, string> = {}) => handler.fetch(new Request(gateway + '/v1/me', {
+      headers: { ...headers, Authorization: 'Bearer ' + token, ...custom },
+    })),
+    signOut: (token: string, cookie: string, all: boolean, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + (all ? '/v1/auth/signout-all' : '/v1/auth/signout'), {
+        method: 'POST', headers: { ...headers, Cookie: cookie, Authorization: 'Bearer ' + token, ...custom },
+      })),
+    options: (requestedOrigin: string) => handler.fetch(new Request(gateway + '/v1/auth/google', {
+      method: 'OPTIONS', headers: {
+        Origin: requestedOrigin, 'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type, iqra-install-id, iqra-app-version, x-iqra-csrf',
+      },
+    })),
+  };
+}
+
+async function session(response: Response) {
+  const body = await response.text();
+  expect(response.status, body).toBe(200);
+  expect(body).not.toContain('synthetic-google-');
+  const { accessToken, refreshToken, account } = JSON.parse(body) as {
+    accessToken: string; refreshToken?: string; account?: { id: string; email: string };
+  };
+  expect(refreshToken).toBeUndefined();
+  const setCookie = response.headers.get('Set-Cookie')!;
+  expect(setCookie).toMatch(/; Path=\/; Max-Age=5184000; Secure; HttpOnly; SameSite=Strict$/);
+  return { accessToken, cookie: setCookie.split(';')[0], account };
+}
+
+it('keeps deployed auth off without configuration and preserves the health endpoint', async () => {
+  const response = await exports.default.fetch(gateway + '/v1/auth/google', { method: 'POST' });
+  expect(response.status).toBe(503);
+  expect((await exports.default.fetch(gateway + '/v1/health')).status).toBe(200);
+});
+
+it('rejects untrusted origins and missing CSRF before exchanging a code', async () => {
+  const app = await fixture();
+  const preflight = await app.options(origin);
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+  expect(preflight.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+  expect((await app.options('https://untrusted.example.test')).status).toBe(403);
+  expect((await app.signIn('initial', { 'X-Iqra-Csrf': '' })).status).toBe(403);
+  expect(app.google).not.toHaveBeenCalled();
+});
+
+it('persists encrypted grants and session hashes across eviction, then rotates and revokes through HTTP', async () => {
+  const app = await fixture();
+  const first = await session(await app.signIn());
+  const rk = decodeJwt(first.accessToken).rk as string;
+  const stub = env.READER_LEDGER.getByName(rk);
+  const persisted = await runInDurableObject(stub, (_instance, state) => {
+    const sql = state.storage.sql;
+    const storedGrant = sql.exec<{ refresh_enc: ArrayBuffer }>('SELECT refresh_enc FROM google_grant').one();
+    const row = sql.exec<{ refresh_hash: ArrayBuffer; app_version: string }>('SELECT refresh_hash, app_version FROM sessions').one();
+    return {
+      schema: sql.exec<{ version: number }>('SELECT version FROM schema_version WHERE id = 1').one().version,
+      encrypted: !new TextDecoder().decode(storedGrant.refresh_enc).includes('synthetic-google'),
+      hashLength: row.refresh_hash.byteLength, version: row.app_version,
+      eventCount: sql.exec<{ count: number }>("SELECT count(*) AS count FROM outbox WHERE kind = 'account.created'").one().count,
+    };
+  });
+  expect(persisted).toEqual({ schema: 2, encrypted: true, hashLength: 32, version, eventCount: 1 });
+
+  await evictDurableObject(stub);
+  const me = await app.me(first.accessToken);
+  expect(me.status).toBe(200);
+  expect(await me.json()).toMatchObject({ account: first.account, state: 'active' });
+
+  const rotated = await Promise.all([app.refresh(first.cookie), app.refresh(first.cookie)]);
+  const [next, retry] = await Promise.all(rotated.map(session));
+  expect(next.cookie).not.toBe(first.cookie);
+  expect(retry).toEqual(next);
+  expect((await app.refresh(first.cookie, { 'Iqra-Install-Id': 'other-install' })).status).toBe(401);
+  expect((await app.me(next.accessToken)).status).toBe(401);
+  expect(await runInDurableObject(stub, (_instance, state) =>
+    state.storage.sql.exec("SELECT revoke_reason FROM sessions").one())).toEqual({ revoke_reason: 'token_reuse' });
+});
+
+it('keeps distinct readers isolated and clears the cookie on sign-out', async () => {
+  const app = await fixture();
+  const first = await session(await app.signIn());
+  const other = await session(await app.signIn('other', { 'Iqra-Install-Id': 'other-install' }));
+  expect(first.account?.id).not.toBe(other.account?.id);
+  expect((await app.me(other.accessToken)).status).toBe(401);
+  const failed = await app.signOut(first.accessToken, first.cookie, true, { 'X-Iqra-Csrf': '' });
+  expect(failed.status).toBe(403);
+  const done = await app.signOut(first.accessToken, first.cookie, true);
+  expect(done.status).toBe(204);
+  expect(done.headers.get('Set-Cookie')).toContain('Max-Age=0');
+  expect((await app.me(first.accessToken)).status).toBe(401);
+  expect((await app.me(other.accessToken, { 'Iqra-Install-Id': 'other-install' })).status).toBe(200);
+});
+
+it('asks for consent when there is no grant and reuses the stored grant on a later sign-in', async () => {
+  const app = await fixture();
+  const withoutGrant = await app.signIn('no-grant');
+  expect(withoutGrant.status).toBe(409);
+  expect(await withoutGrant.json()).toEqual({ error: 'consent_required' });
+  const first = await session(await app.signIn());
+  const rk = decodeJwt(first.accessToken).rk as string;
+  const stub = env.READER_LEDGER.getByName(rk);
+  const second = await session(await app.signIn('no-grant', { 'Iqra-Install-Id': 'second-install' }));
+  expect(second.account?.id).toBe(first.account?.id);
+  expect(await runInDurableObject(stub, (_instance, state) => ({
+    accounts: state.storage.sql.exec('SELECT account_id FROM account').toArray().length,
+    events: state.storage.sql.exec('SELECT id FROM outbox').toArray().length,
+    sessions: state.storage.sql.exec('SELECT sid FROM sessions WHERE revoked_at IS NULL').toArray().length,
+  }))).toEqual({ accounts: 1, events: 1, sessions: 2 });
+});
+
+it('rolls back both account and grant if creating the first outbox row fails', async () => {
+  const app = await fixture();
+  const stub = env.READER_LEDGER.getByName(await app.readerKey());
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec('DROP TABLE outbox');
+  });
+  expect((await app.signIn()).status).toBe(503);
+  expect(await runInDurableObject(stub, (_instance, state) => ({
+    accounts: state.storage.sql.exec('SELECT id FROM account').toArray().length,
+    grants: state.storage.sql.exec('SELECT id FROM google_grant').toArray().length,
+    sessions: state.storage.sql.exec('SELECT sid FROM sessions').toArray().length,
+  }))).toEqual({ accounts: 0, grants: 0, sessions: 0 });
+});

@@ -34,7 +34,7 @@ export class LedgerFailure extends Error {
   }
 }
 
-export type DeviceInfo = { installId: string; platform: 'web' | 'android' };
+export type DeviceInfo = { installId: string; platform: 'web' | 'android'; appVersion?: string };
 export type Profile = Schemas['Account'];
 export type GoogleToken = { accessToken: string; expiresAt: number };
 export type GoogleGrant = {

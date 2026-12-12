@@ -4,6 +4,10 @@
   "compatibility_date": "2026-07-01",
   "workers_dev": false,
   "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "READER_LEDGER", "class_name": "ReaderLedger" }]
+  },
+  "migrations": [{ "tag": "reader-ledger-v1", "new_sqlite_classes": ["ReaderLedger"] }],
   "observability": {
     "enabled": true,
     "traces": {
@@ -12,7 +16,16 @@
   },
   "env": {
     "dev": {
-      "name": "iqra-drive-gateway-dev",
+      "name": "iqra-gateway-dev",
+      "durable_objects": {
+        "bindings": [{ "name": "READER_LEDGER", "class_name": "ReaderLedger" }]
+      },
+      "vars": {
+        "AUTH_ENABLED": "false",
+        "AUTH_WEB_ORIGINS": "https://develop-iqra.ibrahim0diab.workers.dev",
+        "AUTH_JWT_ISSUER": "https://iqra-gateway-dev.ibrahim0diab.workers.dev",
+        "AUTH_JWT_AUDIENCE": "iqra-dev"
+      },
       "workers_dev": false,
       "preview_urls": false
     },
