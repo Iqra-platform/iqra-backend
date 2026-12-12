@@ -66,8 +66,20 @@ export interface GoogleIdentityVerifier {
   verifyIdentity(idToken: string): Promise<GoogleIdentity>;
 }
 
+type GoogleOAuthDiagnostic = {
+  stage: 'token_endpoint' | 'token_response' | 'id_token_verification';
+  reason: 'timeout' | 'request_failed' | 'invalid_json' | 'invalid_response'
+    | 'invalid_client' | 'unauthorized_client' | 'redirect_uri_mismatch' | 'invalid_grant'
+    | 'invalid_request' | 'provider_rejected' | 'missing_id_token' | 'invalid_grant_fields'
+    | 'invalid_access_token' | 'invalid_id_token' | 'verification_unavailable';
+  upstreamStatus?: number;
+};
+
 export class GoogleOAuthFailure extends Error {
-  constructor(readonly code: 'reauth_required' | 'google_error') {
+  constructor(
+    readonly code: 'reauth_required' | 'google_error',
+    readonly diagnostic?: GoogleOAuthDiagnostic,
+  ) {
     super(code);
     this.name = 'GoogleOAuthFailure';
   }

@@ -24,7 +24,7 @@ beforeAll(async () => {
   spki = await exportSPKI(iqra.publicKey);
 });
 
-async function fixture() {
+async function fixture(diagnostics = false) {
   const key = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const prefix = crypto.randomUUID();
   const google = vi.fn<typeof fetch>(async (resource, init) => {
@@ -44,6 +44,7 @@ async function fixture() {
   });
   const handler = await buildAuth({
     READER_LEDGER: env.READER_LEDGER, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
+    AUTH_GOOGLE_DIAGNOSTICS: diagnostics ? 'true' : undefined,
     AUTH_JWT_ISSUER: gateway, AUTH_JWT_AUDIENCE: 'iqra-dev-test', GOOGLE_CLIENT_ID: clientId,
     GOOGLE_CLIENT_SECRET: 'synthetic-secret', ROUTING_SECRET: key, TOKEN_KEY_v1: key,
     JWT_ED25519_v1: pkcs8, JWT_ED25519_PUBLIC_KEYS: JSON.stringify({ v1: spki }),
@@ -109,6 +110,40 @@ it('rejects untrusted origins and missing CSRF before exchanging a code', async 
   expect((await app.options('https://untrusted.example.test')).status).toBe(403);
   expect((await app.signIn('initial', { 'X-Iqra-Csrf': '' })).status).toBe(403);
   expect(app.google).not.toHaveBeenCalled();
+});
+
+it('logs only allowlisted Google failure details on diagnostic Dev sign-in', async () => {
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const app = await fixture(true);
+    app.google.mockResolvedValueOnce(Response.json({
+      error: 'invalid_client', error_description: 'sensitive credential detail',
+    }, { status: 401 }));
+    const response = await app.signIn('synthetic-private-code');
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'google_error' });
+    expect(response.headers.get('Iqra-Request-Id')).toBeTruthy();
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: 'iqra_google_sign_in_failed', requestId: response.headers.get('Iqra-Request-Id'),
+      stage: 'token_endpoint', reason: 'invalid_client', upstreamStatus: 401,
+    });
+
+    log.mockClear();
+    app.google.mockResolvedValueOnce(Response.json({ error: 'sensitive unexpected provider value' }, { status: 500 }));
+    const unknown = await app.signIn();
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: 'iqra_google_sign_in_failed', requestId: unknown.headers.get('Iqra-Request-Id'),
+      stage: 'token_endpoint', reason: 'provider_rejected', upstreamStatus: 500,
+    });
+
+    log.mockClear();
+    const standard = await fixture();
+    standard.google.mockResolvedValueOnce(Response.json({ error: 'invalid_client' }, { status: 401 }));
+    expect((await standard.signIn()).status).toBe(502);
+    expect(log).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
 });
 
 it('persists encrypted grants and session hashes across eviction, then rotates and revokes through HTTP', async () => {

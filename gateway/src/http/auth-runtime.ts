@@ -10,6 +10,7 @@ import { AuthHttp } from './auth';
 export type AuthEnv = {
   READER_LEDGER?: DurableObjectNamespace<ReaderLedger>;
   AUTH_ENABLED?: string;
+  AUTH_GOOGLE_DIAGNOSTICS?: string;
   AUTH_WEB_ORIGINS?: string;
   AUTH_ANDROID_REDIRECT_URIS?: string;
   GOOGLE_CLIENT_ID?: string;
@@ -58,7 +59,7 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     grantCrypto: new WebCrypto(new Map([[1, grantKey]])), grantKeyVersion: 1,
     redirectUris: { web, android: env.AUTH_ANDROID_REDIRECT_URIS ? list(env.AUTH_ANDROID_REDIRECT_URIS) : [] },
   });
-  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web) });
+  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web) }, env.AUTH_GOOGLE_DIAGNOSTICS === 'true');
 }
 
 function list(value: string) {
