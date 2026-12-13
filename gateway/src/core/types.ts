@@ -67,7 +67,7 @@ export type Cursor = string;
 
 export type Actual = { driveUnits: number; bytes: number };
 export type CostedOp = {
-  kind: 'shard.read' | 'shard.write' | 'book.download' | 'book.restore' | 'book.upload' | 'calendar';
+  kind: 'shard.read' | 'shard.write' | 'book.metadata' | 'book.download' | 'book.restore' | 'book.upload' | 'calendar';
   estimate: Actual;
 };
 export type Reservation = { resId: string; estimate: Actual };

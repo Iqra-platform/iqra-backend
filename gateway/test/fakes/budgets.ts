@@ -13,6 +13,7 @@ function usageDelta(op: CostedOp, estimate: Actual): UsageDelta {
   switch (op.kind) {
     case 'shard.read': return { driveUnits, syncReads: 1 };
     case 'shard.write': return { driveUnits, syncWrites: 1 };
+    case 'book.metadata': return { driveUnits };
     case 'book.download': return { driveUnits, downBytes: bytes };
     case 'book.restore': return { driveUnits, restoreBytes: bytes };
     case 'book.upload': return { driveUnits, upBytes: bytes };
