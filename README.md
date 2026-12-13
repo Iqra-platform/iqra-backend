@@ -46,3 +46,5 @@ The [E2.4 handoff](docs/work-in-progress/26-e2-4-ledger-outbox/README.md) covers
 The [E2.5 handoff](docs/work-in-progress/29-e2-5-governor/README.md) covers Governor quotas, admission and daily reports.
 
 The [E2.6 handoff](docs/work-in-progress/28-e2-6-account-deletion/README.md) covers deletion, account administration and the pending Control Plane checks. The [architecture review](docs/architecture-review-roadmap.md) maps findings to the existing roadmap and post-POC validation.
+
+The [E3.1 journal handoff](docs/work-in-progress/34-e3-1-reading-journal/README.md) covers the isolated SQLite journal, synthetic verification and remaining activation gates.
