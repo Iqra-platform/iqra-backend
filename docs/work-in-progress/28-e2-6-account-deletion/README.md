@@ -14,4 +14,3 @@ The existing Ledger alarm schedules `deletion_job.next_at` alongside the ordinar
 The `blocked_grant_revocation` table independently preserves administrative grant revocation until Google acknowledges it. `admin_deliveries` tracks signed write replays for the HMAC validity window. The signed export includes encrypted grants and session hashes per the contract. It is sensitive and carries a no-store response. The existing account UUID protects sessions across deletion and recreation. The signed expected UUID fence for delayed Control Plane commands needs approval before E6 integration.
 
 The public deletion endpoint requires the CP queue binding and a valid app-data grant when a wipe is requested. Dev rollout also requires live acceptance using synthetic Google data under Cloudflare Access.
-

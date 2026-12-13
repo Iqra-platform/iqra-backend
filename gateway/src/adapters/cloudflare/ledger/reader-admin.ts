@@ -50,4 +50,3 @@ export function exportLedger(sql: SqlStorage, account: Account, usage: SqliteUsa
       .map(({ payload }) => JSON.parse(payload)),
   };
 }
-

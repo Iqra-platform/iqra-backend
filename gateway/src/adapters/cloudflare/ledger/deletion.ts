@@ -165,4 +165,3 @@ export async function deletionProvider(env: ProviderEnv) {
 async function unwrapGrant(crypto: Pick<WebCrypto, 'open'>, grant: Grant) {
   return new TextDecoder('utf-8', { fatal: true }).decode(await crypto.open(new Uint8Array(grant.refresh_enc), grant.key_version));
 }
-

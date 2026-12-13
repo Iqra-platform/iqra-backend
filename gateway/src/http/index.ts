@@ -2,14 +2,23 @@ import { sessionMethod } from './auth';
 import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
 import { readerAdmin } from './reader-admin';
+import { governorShards } from '../core/governor';
+import type { GovernorEnv } from '../adapters/cloudflare/governor/governor-object';
 
 export { ReaderLedger } from '../adapters/cloudflare/ledger/reader-ledger';
 export { Control } from '../adapters/cloudflare/control/control-object';
+export { Governor } from '../adapters/cloudflare/governor/governor-object';
 
 let auth: ReturnType<typeof buildAuth> | undefined;
 let lastAuthEnv: AuthEnv | undefined;
 
 export default {
+  async scheduled(controller, env) {
+    const shards = env.GOVERNOR;
+    if (!shards || !env.CP_INBOX) return;
+    await Promise.all(Array.from({ length: governorShards }, (_, shard) =>
+      shards.getByName(String(shard)).sendDaily(shard, controller.scheduledTime)));
+  },
   async fetch(request: Request, env: AuthEnv & ControlEnv): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === '/v1/health') {
@@ -32,4 +41,4 @@ export default {
     }
     return Response.json({ error: 'busy' }, { status: 503, headers: { 'Cache-Control': 'no-store', 'Iqra-Request-Id': crypto.randomUUID() } });
   },
-} satisfies ExportedHandler<AuthEnv & ControlEnv>;
+} satisfies ExportedHandler<AuthEnv & ControlEnv & GovernorEnv>;

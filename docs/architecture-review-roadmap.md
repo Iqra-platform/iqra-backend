@@ -33,4 +33,3 @@ These are review candidates for the named epic owners. P0 blocks the correspondi
 | Community, circles and moderation | P1 · product discovery | 5 | A separately approved community scope. Define data ownership and moderation requirements before designing shared consistency. An extra storage technology requires measured need. |
 
 Replacing the journal, introducing a distributed scheduler, changing the one-second eligibility target or adding a separate backup platform solely from projected load would add complexity before requirements or measurements justify it. The generation fencing contract and E3 cutover/encryption acceptance require owner review at their respective integration points.
-

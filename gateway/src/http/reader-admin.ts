@@ -32,4 +32,3 @@ export function readerAdmin(request: Request, path: string, env: AuthEnv & Contr
     return Response.json({ error: code }, { status: code === 'not_found' ? 404 : 503, headers });
   });
 }
-

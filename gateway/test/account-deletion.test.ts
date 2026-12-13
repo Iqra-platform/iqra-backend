@@ -212,4 +212,3 @@ it('authenticates admin requests, applies typed updates and exports the contract
   expect((await request('/sessions/revoke', 'POST')).status).toBe(204);
   if (fresh.ok) expect(await stub.me({ ...reference, sid: fresh.data.sid })).toMatchObject({ ok: true });
 });
-

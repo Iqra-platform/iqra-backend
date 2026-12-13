@@ -7,12 +7,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "READER_LEDGER", "class_name": "ReaderLedger" },
-      { "name": "CONTROL", "class_name": "Control" }
+      { "name": "CONTROL", "class_name": "Control" },
+      { "name": "GOVERNOR", "class_name": "Governor" }
     ]
   },
   "migrations": [
     { "tag": "reader-ledger-v1", "new_sqlite_classes": ["ReaderLedger"] },
-    { "tag": "control-v1", "new_sqlite_classes": ["Control"] }
+    { "tag": "control-v1", "new_sqlite_classes": ["Control"] },
+    { "tag": "governor-v1", "new_sqlite_classes": ["Governor"] }
   ],
   "observability": {
     "enabled": true,
@@ -26,9 +28,11 @@
       "durable_objects": {
         "bindings": [
           { "name": "READER_LEDGER", "class_name": "ReaderLedger" },
-          { "name": "CONTROL", "class_name": "Control" }
+          { "name": "CONTROL", "class_name": "Control" },
+          { "name": "GOVERNOR", "class_name": "Governor" }
         ]
       },
+      "triggers": { "crons": ["5 0 * * *"] },
       "vars": {
         "AUTH_ENABLED": "false",
         "AUTH_WEB_ORIGINS": "https://develop-iqra.ibrahim0diab.workers.dev",
