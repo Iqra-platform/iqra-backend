@@ -11,7 +11,7 @@ export type ControlEnv = {
   CP_HMAC_KEY_v1?: string;
 };
 
-type SignedDelivery = { id: string; now: number; expiresAt: number };
+type SignedDelivery = { id: string; now: number; signedAt: number; expiresAt: number };
 type SignedAction = (body: unknown, delivery: SignedDelivery) => Promise<boolean>;
 
 export async function updateControl(request: Request, env: ControlEnv): Promise<Response> {
@@ -25,9 +25,19 @@ export async function updateControl(request: Request, env: ControlEnv): Promise<
 }
 
 export async function signedPut(request: Request, secret: string | undefined, apply: SignedAction, now = Date.now()) {
+  return signedInternal(request, secret, 'PUT', true, async (body, delivery, headers) =>
+    await apply(body, delivery) ? new Response(null, { status: 204, headers })
+      : Response.json({ error: 'bad_request' }, { status: 400, headers }), now);
+}
+
+export async function signedInternal(
+  request: Request, secret: string | undefined, method: 'GET' | 'PUT' | 'POST', json: boolean,
+  apply: (body: unknown, delivery: SignedDelivery, headers: Record<string, string>) => Promise<Response>,
+  now = Date.now(),
+) {
   const headers = { 'Cache-Control': 'no-store', 'Iqra-Request-Id': crypto.randomUUID() };
   if (!secret) return new Response(null, { status: 404, headers });
-  if (request.method !== 'PUT') return new Response(null, { status: 405, headers: { ...headers, Allow: 'PUT' } });
+  if (request.method !== method) return new Response(null, { status: 405, headers: { ...headers, Allow: method } });
   if (request.headers.has('Origin')) return Response.json({ error: 'csrf_failed' }, { status: 403, headers });
 
   const match = /^t=(\d{1,11}),v1=([a-fA-F0-9]{64})$/.exec(request.headers.get('Iqra-Signature') ?? '');
@@ -37,20 +47,22 @@ export async function signedPut(request: Request, secret: string | undefined, ap
   }
 
   try {
-    const body = await readBody(request);
+    const body = json ? await readBody(request) : request.body === null ? new Uint8Array() : null;
     if (!body) return Response.json({ error: 'bad_request' }, { status: 400, headers });
     const key = await serviceKey(secret, 'verify');
-    const signed = await canonicalServiceRequest(match[1], 'PUT', new URL(request.url).pathname, body);
+    const path = new URL(request.url).pathname;
+    const signed = await canonicalServiceRequest(match[1], method, path, body);
     if (!await crypto.subtle.verify('HMAC', key, fromHex(match[2]), signed.bytes)) {
       return Response.json({ error: 'session_revoked' }, { status: 401, headers });
     }
 
-    const applied = await apply(parseJson(body), {
-      id: Number(match[1]) + ':' + signed.bodyHash,
+    return await apply(json ? parseJson(body) : undefined, {
+      id: path === controlPath ? Number(match[1]) + ':' + signed.bodyHash
+        : Number(match[1]) + ':' + method + ':' + path + ':' + signed.bodyHash,
       now: Math.floor(now / 1000),
+      signedAt: Number(match[1]),
       expiresAt: Number(match[1]) + maxSkewSeconds,
-    });
-    return applied ? new Response(null, { status: 204, headers }) : Response.json({ error: 'bad_request' }, { status: 400, headers });
+    }, headers);
   } catch {
     return Response.json({ error: 'busy' }, { status: 503, headers });
   }

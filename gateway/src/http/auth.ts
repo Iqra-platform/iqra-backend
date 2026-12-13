@@ -13,7 +13,7 @@ const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
 const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
-  ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'],
+  ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
 ]);
 
 export function sessionMethod(path: string) {
@@ -78,6 +78,13 @@ export class AuthHttp {
       }
 
       if (origin || readRefreshCookie(request)) requireCsrf(request, origin);
+      if (path === '/v1/account') {
+        const body = await readJson(request);
+        if (Object.keys(body).length !== 2 || body.confirm !== true || typeof body.wipeAppData !== 'boolean') throw badRequest();
+        await this.deps.ledger.deleteAccount(identity.rk, identity, body.wipeAppData);
+        if (origin) headers.set('Set-Cookie', cookie('', 0));
+        return new Response(null, { status: 202, headers });
+      }
       const device = deviceRoute.exec(path);
       if (device) {
         const targetSid = device[1];

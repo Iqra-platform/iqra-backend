@@ -227,7 +227,13 @@ export class SqliteUsage {
       }
       return Object.fromEntries(keys.map(key => [key, Math.min(total[key], Number.MAX_SAFE_INTEGER)]));
     };
-    return { today: totals(day), month: totals(month) };
+    return { today: totals(day), week: totals(utcDay(now - 6 * dayMs)), month: totals(month) };
+  }
+
+  history() {
+    return this.sql.exec<{ day: string } & Record<UsageMetric, number>>(
+      `SELECT day, ${selectUsage} FROM usage_day ORDER BY day`,
+    ).toArray();
   }
 
   private downloadWindow(day: string, now: number, bytes: number, limit: number, nextDay: number) {

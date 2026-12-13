@@ -149,6 +149,17 @@ export function migrate(storage: DurableObjectStorage) {
           alarm_at INTEGER,
           last_pruned_use INTEGER
         );
+        CREATE TABLE IF NOT EXISTS deletion_job (
+          id INTEGER PRIMARY KEY CHECK (id = 1), ticket TEXT NOT NULL, wipe INTEGER NOT NULL,
+          stage TEXT NOT NULL CHECK (stage IN ('wipe','revoke','event','erase')),
+          attempts INTEGER NOT NULL, next_at INTEGER NOT NULL, requested_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS blocked_grant_revocation (
+          id INTEGER PRIMARY KEY CHECK (id = 1), attempts INTEGER NOT NULL, next_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_deliveries (
+          id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
+        ) WITHOUT ROWID;
     `);
   });
 }

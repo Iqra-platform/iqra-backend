@@ -1,4 +1,4 @@
-import type { Ctx, DeviceInfo, LedgerError, MeView, SignInInput, SignInResult } from '../../../core/types';
+import type { Ctx, DeletionTicket, DeviceInfo, LedgerError, MeView, SignInInput, SignInResult } from '../../../core/types';
 import { LedgerFailure } from '../../../core/types';
 import type { LedgerClient } from '../../../ports/ledger-client';
 
@@ -12,6 +12,7 @@ export interface SessionLedger {
   me(rk: string, session: SessionReference): Promise<MeView>;
   signOut(rk: string, session: SessionReference, all: boolean): Promise<void>;
   revokeDevice(rk: string, session: SessionReference, targetSid: string): Promise<void>;
+  deleteAccount(rk: string, session: SessionReference, wipe: boolean): Promise<DeletionTicket>;
 }
 
 export type BudgetLedger = Pick<LedgerClient, 'reserve' | 'commit'> & {
@@ -25,6 +26,7 @@ export function fromNamespace(namespace: DurableObjectNamespace<import('./reader
     me: async (rk, session) => unwrap(await namespace.getByName(rk).me(session)),
     signOut: async (rk, session, all) => unwrap(await namespace.getByName(rk).signOut(session, all)),
     revokeDevice: async (rk, session, targetSid) => unwrap(await namespace.getByName(rk).revokeDevice(session, targetSid)),
+    deleteAccount: async (rk, session, wipe) => unwrap(await namespace.getByName(rk).deleteAccount(session, wipe)),
     reserve: async (rk, ctx, op) => unwrap(await namespace.getByName(rk).reserve(ctx, op)),
     commit: async (rk, ctx, resId, actual) => unwrap(await namespace.getByName(rk).commit(ctx, resId, actual)),
     countSyncCheck: async (rk, ctx) => unwrap(await namespace.getByName(rk).countSyncCheck(ctx)),

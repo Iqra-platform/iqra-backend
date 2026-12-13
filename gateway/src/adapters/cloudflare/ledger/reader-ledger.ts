@@ -18,13 +18,16 @@ import { BudgetLimitFailure, SqliteUsage } from './usage-repository';
 import { SqliteProtection } from './protection-repository';
 import { LedgerAlarm } from './alarm';
 import { QueueEventSink } from '../queue/producer';
+import { AccountDeletion, deletionProvider, type ProviderEnv } from './deletion';
+import { exportLedger, readSummary } from './reader-admin';
+import type { AdminDelivery, ReaderCommand } from '../../../core/account-admin';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
 const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 type Account = {
-  account_id: string; rk: string; email: string; name: string | null; picture: string | null;
+  account_id: string; rk: string; email: string; name: string | null; picture: string | null; created_at: number;
   plan: Plan; state: AccountState; state_until: number | null; state_reason: string | null;
   ladder_hour: number | null; ladder_events: number; flagged_at: number | null;
 };
@@ -36,7 +39,7 @@ type Session = {
 
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
 
-type ReaderLedgerEnv = { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent> };
+type ReaderLedgerEnv = ProviderEnv & { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent> };
 
 export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly sql = this.ctx.storage.sql;
@@ -47,6 +50,11 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly usage = new SqliteUsage(this.sql);
   private readonly protection = new SqliteProtection(this.sql, now => this.eventId(now));
   private readonly freeRequests = new Map<string, UsageDeltas>();
+  private readonly deletion = new AccountDeletion({
+    storage: this.ctx.storage,
+    account: () => this.account(),
+    provider: () => deletionProvider(this.env),
+  });
   private readonly maintenance = this.env.CP_INBOX && new LedgerAlarm({
     storage: this.ctx.storage,
     usage: this.usage,
@@ -60,6 +68,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       if (account && protectionExpired(account.state, account.state_until, now)) this.protection.expire(account, now);
     },
     waitUntil: write => this.ctx.waitUntil(write),
+    deletion: this.deletion,
+    afterErase: () => {
+      this.recent.clear();
+      this.freeRequests.clear();
+      this.syncChecks = { minute: -1, count: 0 };
+      migrate(this.ctx.storage);
+    },
   });
   private syncChecks = { minute: -1, count: 0 };
 
@@ -85,6 +100,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return this.ctx.storage.transactionSync(() => {
       const current = this.account();
       if (current?.state === 'deleting') return fail('session_revoked');
+      if (current?.state === 'blocked') return { ok: false, error: {
+        code: 'account_suspended', until: current.state_until, reasonCode: 'admin_blocked',
+      } };
+      if (this.deletion.revocationPending()) return fail('busy');
       const storedGrant = this.sql.exec<{ status: string }>('SELECT status FROM google_grant WHERE id = 1').toArray()[0];
       if (!grant && storedGrant?.status !== 'ok') return fail('consent_required');
 
@@ -260,6 +279,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   seedUsage(days: readonly UsageSeed[]): void {
     this.ctx.storage.transactionSync(() => {
+      if (this.deletion.deleteInProgress()) return;
       this.usage.seed(days, Date.now());
       this.maintenance?.schedule();
     });
@@ -357,6 +377,89 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: undefined };
   }
 
+  deleteAccount(reference: SessionReference, wipe: boolean): LedgerReply<{ id: string }> {
+    const now = Date.now();
+    return this.ctx.storage.transactionSync(() => {
+      const account = this.authorized(reference, now);
+      if (!account) return fail('session_revoked');
+      if (!this.maintenance || this.deletion.revocationPending()) return fail('busy');
+      if (wipe && !this.deletion.grantSupportsWipe()) return fail('bad_request');
+      const ticket = this.eventId(now);
+      this.sql.exec("UPDATE account SET state='deleting', state_until=NULL, state_reason='reader_requested' WHERE id=1");
+      this.sql.exec("UPDATE sessions SET revoked_at=?, revoke_reason='deleted' WHERE revoked_at IS NULL", now);
+      this.deletion.start(ticket, wipe, now);
+      this.maintenance.schedule();
+      this.recent.clear();
+      return { ok: true, data: { id: ticket } };
+    });
+  }
+
+  admin(command: ReaderCommand, delivery: AdminDelivery): LedgerReply<{ accountId: string }> {
+    return this.ctx.storage.transactionSync(() => {
+      const now = Date.now();
+      const account = this.account();
+      if (!account || account.state === 'deleting' || (delivery.signedAt + 1) * 1000 <= account.created_at) return fail('not_found');
+      this.sql.exec('DELETE FROM admin_deliveries WHERE expires_at < ?', delivery.now);
+      if (this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
+        return { ok: true, data: { accountId: account.account_id } };
+      }
+      switch (command.kind) {
+        case 'plan':
+          this.sql.exec('UPDATE account SET plan=?, plan_until=? WHERE id=1', command.plan, command.until);
+          break;
+        case 'limits':
+          for (const [key, value] of Object.entries(command.overrides)) {
+            this.sql.exec(`INSERT INTO overrides (key,value,reason,set_by,set_at,expires_at) VALUES (?,?,?,'control-plane',?,NULL)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value, reason=excluded.reason, set_by=excluded.set_by,
+              set_at=excluded.set_at, expires_at=NULL`, key, JSON.stringify(value), command.reason, now);
+          }
+          break;
+        case 'state':
+          if (command.state === 'blocked') {
+            if (!this.maintenance && this.sql.exec('SELECT 1 FROM google_grant').toArray().length) return fail('busy');
+            this.revokeAdminSessions(now);
+            this.deletion.enqueueBlockRevocation(now);
+          }
+          this.sql.exec(`UPDATE account SET state=?, state_until=?, state_reason=?, ladder_hour=NULL,
+            ladder_events=0 WHERE id=1`, command.state, command.until, command.reason);
+          if (command.state !== account.state || command.until !== account.state_until) {
+            this.protection.enqueue(account, now, { kind: 'account.state', from: account.state, to: command.state,
+              until: command.until, reason: command.reason });
+          }
+          break;
+        case 'sessions/revoke':
+          this.revokeAdminSessions(now);
+          break;
+      }
+      this.sql.exec('INSERT INTO admin_deliveries VALUES (?,?)', delivery.id, delivery.expiresAt);
+      this.maintenance?.schedule();
+      return { ok: true, data: { accountId: account.account_id } };
+    });
+  }
+
+  summary() {
+    const account = this.account();
+    if (!account) return null;
+    const now = Date.now();
+    return readSummary(this.sql, account, this.usage.view(now, this.freeRequests), now);
+  }
+
+  exportState() {
+    const account = this.account();
+    if (!account || account.state === 'deleting') return null;
+    this.ctx.storage.transactionSync(() => {
+      this.usage.recordFree(this.freeRequests);
+      this.maintenance?.schedule();
+    });
+    this.freeRequests.clear();
+    return exportLedger(this.sql, account, this.usage, Date.now());
+  }
+
+  private revokeAdminSessions(now: number) {
+    this.sql.exec("UPDATE sessions SET revoked_at=?, revoke_reason='admin' WHERE revoked_at IS NULL", now);
+    this.recent.clear();
+  }
+
   private revokeSession(sid: string, now: number) {
     this.sql.exec("UPDATE sessions SET revoked_at = ?, revoke_reason = 'signed_out' WHERE sid = ? AND revoked_at IS NULL",
       now, sid);
@@ -369,8 +472,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   private account() {
     return this.sql.exec<Account>(
-      `SELECT account_id, rk, email, name, picture, plan, state, state_until, state_reason,
+      `SELECT account_id, rk, email, name, picture, created_at,
+        CASE WHEN plan_until <= ? THEN 'free' ELSE plan END AS plan, state, state_until, state_reason,
         ladder_hour, ladder_events, flagged_at FROM account WHERE id = 1`,
+      Date.now(),
     ).toArray()[0];
   }
 
@@ -434,7 +539,7 @@ function parseOverride(value: string): unknown {
   }
 }
 
-function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found'): { ok: false; error: { code: typeof error } } {
+function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found' | 'busy'): { ok: false; error: { code: typeof error } } {
   return { ok: false, error: { code: error } };
 }
 

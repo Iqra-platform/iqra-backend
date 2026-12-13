@@ -3,6 +3,7 @@ import type { GatewayEvent, Plan } from '../../../core/types';
 import { dayMs, minuteMs, utcDay } from '../../../core/usage';
 import type { EventSink } from '../../../ports/services';
 import type { SqliteUsage } from './usage-repository';
+import type { AccountDeletion } from './deletion';
 
 type ReportAccount = { rk: string; account_id: string; plan: Plan };
 type Due = { id: string; payload: string; attempts: number };
@@ -17,6 +18,8 @@ type Options = {
   expireAccount: (at: number) => void;
   waitUntil: (write: Promise<void>) => void;
   now?: () => number;
+  deletion?: AccountDeletion;
+  afterErase?: () => void;
 };
 const encoder = new TextEncoder();
 const idleMs = 180 * dayMs;
@@ -43,17 +46,29 @@ export class LedgerAlarm {
     const { storage, flushFree, freeFlushed, expireAccount } = this.options;
     try {
       const now = this.now();
+      const deletion = this.options.deletion;
       storage.transactionSync(() => {
         this.setWake(now + minuteMs, true);
-        flushFree();
-        this.stageReports(now);
+        if (!deletion?.deleteInProgress()) {
+          flushFree();
+          this.stageReports(now);
+        }
       });
       freeFlushed();
+      await deletion?.run();
       await this.deliver(this.now());
+      if (deletion?.readyToErase()) {
+        await storage.deleteAll();
+        this.options.afterErase?.();
+        return;
+      }
       storage.transactionSync(() => {
         const now = this.now();
-        expireAccount(now);
-        this.clean(now);
+        if (!deletion?.deleteInProgress()) {
+          expireAccount(now);
+          this.clean(now);
+        }
+        deletion?.deferEvent();
         this.setWake(this.nextWake(), true);
       });
     } catch {
@@ -90,6 +105,7 @@ export class LedgerAlarm {
     const batch: Due[] = [];
     let bytes = 0;
     for (const row of rows) {
+      if (this.options.deletion?.canDeliver(row.id) === false) continue;
       const size = encoder.encode(row.payload).byteLength;
       if (batch.length && bytes + size > deliveryBatchBytes) break;
       batch.push(row);
@@ -114,6 +130,7 @@ export class LedgerAlarm {
         this.sql.exec('UPDATE usage_day SET reported_at = ? WHERE day = (SELECT day FROM daily_outbox WHERE event_id = ?)',
           acceptedAt, row.id);
         this.sql.exec('DELETE FROM outbox WHERE id = ?', row.id);
+        this.options.deletion?.acknowledge(row.id, acceptedAt);
       }
     });
   }
@@ -121,7 +138,8 @@ export class LedgerAlarm {
   private nextWake(): number | null {
     const { usage, account } = this.options;
     const reader = account();
-    const day = reader && usage.pendingDays(undefined, 1)[0];
+    const deleting = this.options.deletion?.deleteInProgress();
+    const day = !deleting && reader ? usage.pendingDays(undefined, 1)[0] : undefined;
     const row = this.sql.exec<{ outbox: number | null; state: number | null; overrides: number | null;
       reported: string | null; sessions: number | null }>(`
       SELECT (SELECT MIN(next_at) FROM outbox) AS outbox,
@@ -130,9 +148,14 @@ export class LedgerAlarm {
         (SELECT MIN(day) FROM usage_day WHERE reported_at IS NOT NULL) AS reported,
         (SELECT MIN(MIN(expires_at, COALESCE(revoked_at, expires_at))) FROM sessions) AS sessions
     `).one();
-    const grant = this.lastGrantUse();
+    const deletionWake = this.options.deletion?.nextWake() ?? null;
+    if (deleting) {
+      if (row.outbox === null) return deletionWake;
+      return deletionWake === null ? row.outbox : Math.min(row.outbox, deletionWake);
+    }
+    const grant = this.options.deletion?.revocationPending() ? undefined : this.lastGrantUse();
     const times = [
-      row.outbox, row.state, row.overrides, day && reader ? reportTime(day, reader.rk) : null,
+      row.outbox, row.state, row.overrides, deletionWake, day && reader ? reportTime(day, reader.rk) : null,
       grant === undefined ? null : grant + idleMs,
       row.reported === null ? null : Date.parse(row.reported) + 41 * dayMs,
       row.sessions === null ? null : row.sessions + staleSessionMs,
@@ -156,7 +179,9 @@ export class LedgerAlarm {
     this.sql.exec('DELETE FROM usage_day WHERE reported_at IS NOT NULL AND day < ?', utcDay(now - 40 * dayMs));
     this.sql.exec('DELETE FROM overrides WHERE expires_at IS NOT NULL AND expires_at <= ?', now);
     const grant = this.lastGrantUse();
-    if (grant !== undefined && grant + idleMs <= now) this.sql.exec('DELETE FROM google_grant WHERE id = 1');
+    if (!this.options.deletion?.revocationPending() && grant !== undefined && grant + idleMs <= now) {
+      this.sql.exec('DELETE FROM google_grant WHERE id = 1');
+    }
   }
 
   private lastGrantUse() {

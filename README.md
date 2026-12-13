@@ -42,3 +42,5 @@ The [E2.2 handoff](docs/work-in-progress/22-e2-2-usage-budgets/README.md) descri
 The [E2.3 handoff](docs/work-in-progress/24-e2-3-protection/README.md) covers threshold evidence and the automatic throttle and suspension rules.
 
 The [E2.4 handoff](docs/work-in-progress/26-e2-4-ledger-outbox/README.md) covers Alarm scheduling, SQLite retry state, daily reports and signed Queue forwarding.
+
+The [E2.6 handoff](docs/work-in-progress/28-e2-6-account-deletion/README.md) covers deletion, account administration and the pending Control Plane checks. The [architecture review](docs/architecture-review-roadmap.md) maps findings to the existing roadmap and post-POC validation.

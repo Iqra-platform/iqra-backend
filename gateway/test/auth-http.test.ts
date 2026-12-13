@@ -77,6 +77,12 @@ async function fixture(diagnostics = false) {
       handler.fetch(new Request(gateway + '/v1/me/devices/' + sid, {
         method: 'DELETE', headers: { ...headers, Cookie: cookie, Authorization: 'Bearer ' + token, ...custom },
       })),
+    deleteAccount: (token: string, cookie: string, confirm: boolean, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + '/v1/account', {
+        method: 'DELETE',
+        headers: { ...headers, Cookie: cookie, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...custom },
+        body: JSON.stringify({ confirm, wipeAppData: false }),
+      })),
     options: (requestedOrigin: string, path = '/v1/auth/google', method = 'POST') => handler.fetch(new Request(gateway + path, {
       method: 'OPTIONS', headers: {
         Origin: requestedOrigin, 'Access-Control-Request-Method': method,
@@ -103,6 +109,25 @@ it('keeps deployed auth off without configuration and preserves the health endpo
   const response = await exports.default.fetch(gateway + '/v1/auth/google', { method: 'POST' });
   expect(response.status).toBe(503);
   expect((await exports.default.fetch(gateway + '/v1/health')).status).toBe(200);
+});
+
+it('requires deletion confirmation, rejects missing CSRF and clears the cookie only after acceptance', async () => {
+  const app = await fixture();
+  const signedIn = await session(await app.signIn());
+  const { accessToken, cookie } = signedIn;
+  expect((await app.options(origin, '/v1/account', 'DELETE')).headers.get('Access-Control-Allow-Methods')).toBe('DELETE');
+  expect((await app.deleteAccount(accessToken, cookie, false)).status).toBe(400);
+  expect((await app.deleteAccount(accessToken, cookie, true, { 'X-Iqra-Csrf': '0' })).status).toBe(403);
+  const unavailable = await app.deleteAccount(accessToken, cookie, true);
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.headers.get('Set-Cookie')).toBeNull();
+  const stub = env.READER_LEDGER.getByName(await app.readerKey());
+  await runInDurableObject(stub, object => { Object.assign(object, { maintenance: { schedule: () => {} } }); });
+  const accepted = await app.deleteAccount(accessToken, cookie, true);
+  expect(accepted.status).toBe(202);
+  expect(accepted.headers.get('Set-Cookie')).toContain('Max-Age=0');
+  expect((await app.me(accessToken)).status).toBe(401);
+  expect((await app.refresh(cookie)).status).toBe(401);
 });
 
 it('rejects untrusted origins and missing CSRF before exchanging a code', async () => {
