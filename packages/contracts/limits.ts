@@ -53,6 +53,7 @@ export const limits = {
   'readingSync.idlePollSec': integer('seconds', 30, 3600, 900),
   'readingSync.checkpointHourUtc': integer('UTC hour', 0, 23, 0),
   'readingSync.checkpointIntervalDays': integer('days', 1, 7, 1),
+  'readingSync.checkpointMaxBytes': integer('bytes', 262_144, 8_388_608, 4_194_304),
   'readingSync.jitterMinutes': integer('minutes', 0, 120, 30),
   'readingSync.maxBatchOps': integer('operations', 1, 200, 50),
   'readingSync.maxBatchBytes': integer('bytes', 4096, 1_048_576, 262_144),

@@ -4,10 +4,11 @@ import type { Plan } from './types';
 
 export type CheckpointTiming = { hourUtc: number; intervalDays: number; jitterMinutes: number; retryMaxSec: number };
 
-export function checkpointTiming(plan: Plan, control: ControlSnapshot): CheckpointTiming {
+export function checkpointSettings(plan: Plan, control: ControlSnapshot): CheckpointTiming & { maxBytes: number } {
   return {
     hourUtc: Number(resolveLimit('readingSync.checkpointHourUtc', plan, control)),
     intervalDays: Number(resolveLimit('readingSync.checkpointIntervalDays', plan, control)),
+    maxBytes: Number(resolveLimit('readingSync.checkpointMaxBytes', plan, control)),
     jitterMinutes: Number(resolveLimit('readingSync.jitterMinutes', plan, control)),
     retryMaxSec: Number(resolveLimit('readingSync.retryMaxSec', plan, control)),
   };

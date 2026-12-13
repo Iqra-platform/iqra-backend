@@ -2,7 +2,7 @@ import { runInDurableObject, evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { expect, it } from 'vitest';
 import { SqliteCheckpointJobs, migrateCheckpointJobs } from '../src/adapters/cloudflare/ledger/checkpoint-jobs';
-import { checkpointTiming, nextCheckpointTime } from '../src/core/checkpoint-time';
+import { checkpointSettings, nextCheckpointTime } from '../src/core/checkpoint-time';
 import { defaultControl, parseControlPatch } from '../src/core/control';
 import { dayMs, minuteMs } from '../src/core/usage';
 import type { Ctx, ReadingOperation, ReadingRecord } from '../src/core/types';
@@ -17,15 +17,16 @@ const timing = { hourUtc: 6, intervalDays: 1, jitterMinutes: 0, retryMaxSec: 90 
 const due = today + 360 * minuteMs;
 
 it('resolves dashboard policy through the shared Control contract and defaults to one day', () => {
-  expect(checkpointTiming('free', defaultControl).intervalDays).toBe(1);
+  expect(checkpointSettings('free', defaultControl)).toMatchObject({ intervalDays: 1, maxBytes: 4_194_304 });
   const patch = parseControlPatch({
     reason: 'Synthetic cadence',
-    limits: { free: { 'readingSync.checkpointIntervalDays': 2 }, subscriber: { 'readingSync.checkpointIntervalDays': 3 } },
+    limits: { free: { 'readingSync.checkpointIntervalDays': 2, 'readingSync.checkpointMaxBytes': 2_097_152 },
+      subscriber: { 'readingSync.checkpointIntervalDays': 3 } },
   });
   expect(patch).not.toBeNull();
   const settings = { ...defaultControl, ...patch };
-  expect(checkpointTiming('free', settings).intervalDays).toBe(2);
-  expect(checkpointTiming('subscriber', settings).intervalDays).toBe(3);
+  expect(checkpointSettings('free', settings)).toMatchObject({ intervalDays: 2, maxBytes: 2_097_152 });
+  expect(checkpointSettings('subscriber', settings).intervalDays).toBe(3);
   for (const value of [0, 8, 1.5, '2']) {
     expect(parseControlPatch({ reason: 'Invalid cadence',
       limits: { free: { 'readingSync.checkpointIntervalDays': value } } })).toBeNull();
