@@ -1,10 +1,11 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { base64url } from 'jose';
+import { base64url, generateKeyPair } from 'jose';
 import { expect, it, vi } from 'vitest';
 import { fromNamespace } from '../src/adapters/cloudflare/ledger/session-ledger';
+import { AccessJwt } from '../src/adapters/crypto/access-jwt';
 import { GoogleBookDownloadDrive } from '../src/adapters/google/book-download-drive';
-import type { Ctx } from '../src/core/types';
+import { LedgerFailure, type Ctx } from '../src/core/types';
 import { BookDownload } from '../src/http/books/download';
 import type { BookDownloadDrive } from '../src/ports/book-download';
 
@@ -28,6 +29,7 @@ async function fixture(drive: BookDownloadDrive) {
     token: async () => ({ accessToken: 'synthetic-drive-token', expiresAt: 1 }), metadataUnits: 20, mediaUnits: 200,
   });
   return {
+    ctx, signed, stub, ledger, download,
     governor, range: (range: string | null, restore = false) => download.get(rk, ctx, { fileId: 'synthetic-book', range, restore }),
     done: async () => { for (const task of tasks) await task; },
     usage: async () => (await ledger.me(rk, { sid: signed.sid, iid: ctx.installId, sub: signed.accountId })).usageToday,
@@ -36,6 +38,68 @@ async function fixture(drive: BookDownloadDrive) {
     }),
   };
 }
+
+it('verifies a signed download request, meters its bytes and resumes only with a live session', async () => {
+  const metadata = vi.fn<BookDownloadDrive['metadata']>(async () => ({ size: 100, mediaType: 'application/pdf' }));
+  const media = vi.fn<BookDownloadDrive['media']>(async (...[, , range]) => {
+    if (!range) throw new Error('Expected a byte range');
+    return { status: 206, contentRange: 'bytes ' + range.start + '-' + range.end + '/100',
+      body: source(range.end - range.start + 1, 20) };
+  });
+  const app = await fixture({ metadata, media });
+  const { privateKey, publicKey } = await generateKeyPair('Ed25519');
+  const origin = 'https://gateway.example.test';
+  const endpoint = origin + '/v1/books/files/synthetic-book';
+  const jwt = new AccessJwt({
+    issuer: origin, audience: 'iqra-fixtures', signing: { kid: 'v1', key: privateKey },
+    verification: new Map([['v1', publicKey]]),
+  });
+  const identity = { sub: app.signed.accountId, rk: app.stub.id.name!, sid: app.ctx.sid, iid: app.ctx.installId, plan: app.signed.plan };
+  const access = await jwt.issue(identity);
+
+  // Compose the real session verifier, SQLite ledger and streaming service behind a local-only endpoint.
+  const gateway = async (request: Request) => {
+    const url = new URL(request.url);
+    if (request.method !== 'GET' || url.pathname !== '/v1/books/files/synthetic-book') return new Response(null, { status: 404 });
+    const token = /^Bearer (\S+)$/.exec(request.headers.get('Authorization') ?? '')?.[1];
+    const installId = request.headers.get('Iqra-Install-Id');
+    if (!token || !installId || !request.headers.has('Iqra-App-Version')) return new Response(null, { status: 401 });
+    try {
+      const session = await jwt.verify(token, installId);
+      const authorized = await env.READER_LEDGER.getByName(session.rk).authorize(session, 'transfer.downloads.enabled');
+      if (!authorized.ok) throw new LedgerFailure(authorized.error);
+      return await app.download.get(session.rk, { ...app.ctx, sid: session.sid, installId: session.iid },
+        { fileId: 'synthetic-book', range: request.headers.get('Range'), restore: url.searchParams.get('restore') === '1' });
+    } catch (error) {
+      if (error instanceof LedgerFailure && error.detail.code === 'session_revoked') return new Response(null, { status: 401 });
+      throw error;
+    }
+  };
+  const download = (range: string, installId = identity.iid) => gateway(new Request(endpoint, {
+    headers: { Authorization: 'Bearer ' + access, 'Iqra-Install-Id': installId, 'Iqra-App-Version': '2.0.0-dev', Range: range },
+  }));
+
+  expect((await download('bytes=0-', 'another-install')).status).toBe(401);
+  expect(metadata).not.toHaveBeenCalled();
+
+  const first = await download('bytes=0-');
+  expect(first.status).toBe(206);
+  const reader = first.body!.getReader();
+  expect((await reader.read()).value?.byteLength).toBe(20);
+  await reader.cancel();
+  await app.done();
+  expect(await app.usage()).toMatchObject({ downBytes: 20 });
+
+  const resumed = await download('bytes=20-');
+  expect(resumed.headers.get('Content-Range')).toBe('bytes 20-99/100');
+  expect((await resumed.arrayBuffer()).byteLength).toBe(80);
+  await app.done();
+  expect(await app.usage()).toMatchObject({ downBytes: 100, downCount: 2, driveUnits: 440 });
+
+  await app.ledger.signOut(identity.rk, identity, false);
+  expect((await download('bytes=99-')).status).toBe(401);
+  expect(media).toHaveBeenCalledTimes(2);
+});
 
 function source(size: number, chunkSize: number, hooks: { read?: () => void; cancelled?: () => void } = {}) {
   const data = new Uint8Array(chunkSize);
