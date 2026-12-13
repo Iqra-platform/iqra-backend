@@ -93,7 +93,7 @@ it('runs a due backup through the shared Ledger alarm and retries a lost Drive r
     await Promise.all(writes.splice(0));
     expect(storage.sql.exec('SELECT checkpoint_rev,manifest_id FROM checkpoint_job').one())
       .toEqual({ checkpoint_rev: 1, manifest_id: 'fixture-file' });
-    expect(readAt).toHaveBeenCalledExactlyOnceWith('fixture-generation', 1);
+    expect(readAt).toHaveBeenCalledExactlyOnceWith('fixture-generation', 1, 262_144);
     expect(await storage.getAlarm()).toBe(nowDay + 2 * dayMs);
     const calls = transport.mock.calls.length;
     available = false;
