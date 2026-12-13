@@ -42,3 +42,5 @@ The [E2.2 handoff](docs/work-in-progress/22-e2-2-usage-budgets/README.md) descri
 The [E2.3 handoff](docs/work-in-progress/24-e2-3-protection/README.md) covers threshold evidence and the automatic throttle and suspension rules.
 
 The [E2.4 handoff](docs/work-in-progress/26-e2-4-ledger-outbox/README.md) covers Alarm scheduling, SQLite retry state, daily reports and signed Queue forwarding.
+
+The [E2.5 handoff](docs/work-in-progress/29-e2-5-governor/README.md) covers Governor quotas, admission and daily reports.
