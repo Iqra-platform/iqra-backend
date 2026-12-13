@@ -183,7 +183,7 @@ it('authenticates admin requests, applies typed updates and exports the contract
   };
   expect((await worker.fetch(new Request(url + '/export'), config)).status).toBe(401);
   expect((await request('/export', 'GET', undefined, '')).status).toBe(401);
-  const proof = { plan: 'subscriber', until: Date.now() + 60_000 };
+  const proof = { plan: 'subscriber', until: Date.now() + 60_000 } as const;
   const seconds = Number(stamp);
   expect(await stub.admin({ kind: 'plan', ...proof }, {
     id: 'synthetic-older-generation', now: seconds, signedAt: seconds - 5, expiresAt: seconds + 295,
