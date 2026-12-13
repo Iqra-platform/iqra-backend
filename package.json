@@ -12,7 +12,7 @@
     "dev": "npm run dev -w gateway",
     "lint": "eslint .",
     "typecheck": "npm run typecheck -w gateway",
-    "test": "node --test test/layers.test.mjs && npm test -w gateway"
+    "test": "node --test test/*.test.mjs && npm test -w gateway"
   },
   "devDependencies": {
     "eslint": "9.39.5",
