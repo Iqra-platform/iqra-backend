@@ -11,7 +11,7 @@ type Due = { id: string; payload: string; attempts: number };
 type Options = {
   storage: DurableObjectStorage;
   usage: SqliteUsage;
-  sink: EventSink;
+  sink?: EventSink;
   account: () => ReportAccount | undefined;
   eventId: (at: number) => string;
   flushFree: () => void;
@@ -51,12 +51,12 @@ export class LedgerAlarm {
       const deletion = this.options.deletion;
       storage.transactionSync(() => {
         this.setWake(now + minuteMs, true);
-        if (!deletion?.deleteInProgress()) {
+        if (this.options.sink && !deletion?.deleteInProgress()) {
           flushFree();
           this.stageReports(now);
         }
       });
-      freeFlushed();
+      if (this.options.sink && !deletion?.deleteInProgress()) freeFlushed();
       await deletion?.run();
       await this.deliver(this.now());
       if (deletion?.readyToErase()) {
@@ -67,7 +67,7 @@ export class LedgerAlarm {
       if (!deletion?.deleteInProgress()) await this.options.checkpoint?.run();
       storage.transactionSync(() => {
         const now = this.now();
-        if (!deletion?.deleteInProgress()) {
+        if (this.options.sink && !deletion?.deleteInProgress()) {
           expireAccount(now);
           this.clean(now);
         }
@@ -101,6 +101,7 @@ export class LedgerAlarm {
 
   private async deliver(now: number) {
     const { storage, sink } = this.options;
+    if (!sink) return;
     const rows = this.sql.exec<Due>(`
       SELECT id, payload, attempts FROM outbox
       WHERE next_at <= ? ORDER BY next_at, created_at, id LIMIT ?
@@ -139,6 +140,7 @@ export class LedgerAlarm {
   }
 
   private nextWake(): number | null {
+    if (!this.options.sink) return this.options.checkpoint?.nextWake() ?? null;
     const { usage, account } = this.options;
     const reader = account();
     const deleting = this.options.deletion?.deleteInProgress();

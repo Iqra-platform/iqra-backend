@@ -19,6 +19,7 @@ const metrics = new Set<string>([
 const operationsByKind = {
   'shard.read': { feature: 'sync.enabled', count: 'syncReads' },
   'shard.write': { feature: 'sync.enabled', count: 'syncWrites', bytes: 'shardBytesUp' },
+  'reading.checkpoint': { feature: 'sync.enabled' },
   'book.download': { feature: 'transfer.downloads.enabled', count: 'downCount', bytes: 'downBytes' },
   'book.restore': { feature: 'transfer.downloads.enabled', bytes: 'restoreBytes' },
   'book.upload': { feature: 'transfer.uploads.enabled', count: 'upCount', bytes: 'upBytes' },

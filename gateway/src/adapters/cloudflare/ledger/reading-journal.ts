@@ -38,19 +38,22 @@ export class SqliteReadingJournal {
     if (this.state().generation !== generation) throw new LedgerFailure({ code: 'reset_required' });
   }
 
-  async append(generation: string, installId: string, body: unknown, now: number, limits: AppendLimits) {
+  async append(generation: string, installId: string, body: unknown, now: number, limits: AppendLimits,
+    hooks?: { assertAuthorized: () => void; afterWrite: () => void }) {
     const operations = validateReadingBatch(body, limits);
     const prepared = await Promise.all(operations.map(async operation => ({
       operation,
       fingerprint: await this.codec.fingerprint(generation, canonicalJson([installId, operation])),
     })));
     for (let attempt = 0; attempt < 3; attempt++) {
+      hooks?.assertAuthorized();
       const state = this.forGeneration(generation);
       const pending = this.pending(prepared, state.head);
       if (!pending.length) return { accepted: acceptedIds(operations), revision: state.head };
       const window = this.window(now, pending.length, limits);
       const changes = await this.prepareWinners(generation, installId, state.head, pending);
       const revision = this.storage.transactionSync(() => {
+        hooks?.assertAuthorized();
         if (this.forGeneration(generation).head !== state.head) return null;
         this.sql.exec(`INSERT INTO sync_admission VALUES (?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET
           minute=excluded.minute, minute_count=excluded.minute_count, day_count=excluded.day_count`,
@@ -64,6 +67,7 @@ export class SqliteReadingJournal {
         }
         const head = state.head + pending.length;
         this.sql.exec('UPDATE sync_state SET head=? WHERE id=1', head);
+        hooks?.afterWrite();
         return head;
       });
       if (revision !== null) return { accepted: acceptedIds(operations), revision };

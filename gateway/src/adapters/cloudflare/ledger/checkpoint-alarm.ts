@@ -9,7 +9,7 @@ type Dependencies = {
   settings: () => Promise<ControlSnapshot>;
   account: () => { rk: string; plan: Plan } | undefined;
   token: () => Promise<GoogleToken>;
-  file: (maxBytes: number) => Pick<EncryptedCheckpointFile, 'publish'>;
+  file: (maxBytes: number) => Pick<EncryptedCheckpointFile, 'publish'> | Promise<Pick<EncryptedCheckpointFile, 'publish'>>;
   readAt: (generation: string, revision: number, maxBytes: number) => Promise<readonly ReadingRecord[]>;
   now?: () => number;
 };
@@ -34,7 +34,9 @@ export class CheckpointAlarm {
     try {
       const access = await token();
       if (!account()) return;
-      const result = await file(policy.maxBytes).publish(access, job, revision => readAt(job.generation, revision, policy.maxBytes));
+      const publisher = await file(policy.maxBytes);
+      if (!account()) return;
+      const result = await publisher.publish(access, job, revision => readAt(job.generation, revision, policy.maxBytes));
       if (account()) jobs.complete(job.generation, result, reader.rk, now(), policy);
     } catch {
       if (account()) jobs.retry(job.generation, job.jobId, now(), policy);
