@@ -2,7 +2,8 @@ import { runInDurableObject, evictDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { expect, it } from 'vitest';
 import { SqliteCheckpointJobs, migrateCheckpointJobs } from '../src/adapters/cloudflare/ledger/checkpoint-jobs';
-import { nextCheckpointTime } from '../src/core/checkpoint-time';
+import { checkpointTiming, nextCheckpointTime } from '../src/core/checkpoint-time';
+import { defaultControl, parseControlPatch } from '../src/core/control';
 import { dayMs, minuteMs } from '../src/core/usage';
 import type { Ctx, ReadingOperation, ReadingRecord } from '../src/core/types';
 import { isNewerReadingRecord, readingKey } from '../src/core/reading-order';
@@ -12,8 +13,24 @@ import { FakeClock, FakeDrive, FakeIds } from './fakes/services';
 const reader = 'checkpoint-reader';
 const generation = 'generation-a';
 const today = Date.UTC(2026, 11, 11);
-const timing = { hourUtc: 6, jitterMinutes: 0, retryMaxSec: 90 };
+const timing = { hourUtc: 6, intervalDays: 1, jitterMinutes: 0, retryMaxSec: 90 };
 const due = today + 360 * minuteMs;
+
+it('resolves dashboard policy through the shared Control contract and defaults to one day', () => {
+  expect(checkpointTiming('free', defaultControl).intervalDays).toBe(1);
+  const patch = parseControlPatch({
+    reason: 'Synthetic cadence',
+    limits: { free: { 'readingSync.checkpointIntervalDays': 2 }, subscriber: { 'readingSync.checkpointIntervalDays': 3 } },
+  });
+  expect(patch).not.toBeNull();
+  const settings = { ...defaultControl, ...patch };
+  expect(checkpointTiming('free', settings).intervalDays).toBe(2);
+  expect(checkpointTiming('subscriber', settings).intervalDays).toBe(3);
+  for (const value of [0, 8, 1.5, '2']) {
+    expect(parseControlPatch({ reason: 'Invalid cadence',
+      limits: { free: { 'readingSync.checkpointIntervalDays': value } } })).toBeNull();
+  }
+});
 
 const fixture = (name: string) => {
   const stub = env.READER_LEDGER.getByName(name.repeat(22));
@@ -104,6 +121,30 @@ it('does not schedule twice on one UTC day when another edit arrives after a cle
     sql.exec('UPDATE synthetic_head SET revision=2');
     expect(jobs.markDirty(reader, due, timing)).toBe(due + dayMs);
   });
+});
+
+it('schedules dirty readers at the configured two or three day interval and keeps an active retry pinned', async () => {
+  for (const [name, intervalDays] of [['h', 2], ['i', 3]] as const) {
+    const { stub, withJobs } = fixture(name);
+    const policy = { ...timing, intervalDays };
+    const job = await withJobs((jobs, sql) => {
+      sql.exec('INSERT INTO synthetic_head VALUES (?,1)', generation);
+      expect(jobs.markDirty(reader, today, timing)).toBe(due);
+      const claimed = jobs.begin(due)!;
+      sql.exec('UPDATE synthetic_head SET revision=2');
+      expect(jobs.retry(generation, claimed.jobId, due, policy)).toBe(due + minuteMs);
+      expect(jobs.markDirty(reader, due, policy)).toBe(due + minuteMs);
+      return claimed;
+    });
+    await evictDurableObject(stub);
+    await withJobs(jobs => {
+      expect(jobs.begin(due + minuteMs)).toEqual(job);
+      const next = due + intervalDays * dayMs;
+      expect(jobs.complete(generation, { ...job, manifestId: 'synthetic-file' }, reader, due + minuteMs, policy)).toBe(next);
+      expect(jobs.begin(next - 1)).toBeNull();
+      expect(jobs.begin(next)).toMatchObject({ targetRev: 2, previousManifest: 'synthetic-file' });
+    });
+  }
 });
 
 it('restores the published cutoff and replays a racing edit after a failed Drive checkpoint', async () => {

@@ -1,4 +1,4 @@
-import { checkpointRetryAt, nextCheckpointTime, type CheckpointTiming } from '../../../core/checkpoint-time';
+import { checkpointRetryAt, nextCheckpointAfterSuccess, nextCheckpointTime, type CheckpointTiming } from '../../../core/checkpoint-time';
 import { LedgerFailure, type Checkpoint, type CheckpointResult } from '../../../core/types';
 import { dayMs } from '../../../core/usage';
 
@@ -38,8 +38,8 @@ export class SqliteCheckpointJobs {
     const row = this.row(head.generation);
     if (!row) throw new LedgerFailure({ code: 'reset_required' });
     if (row.wake_at !== null || head.revision <= row.checkpoint_rev) return row.wake_at;
-    const earliest = row.completed_day === null ? now : Math.max(now, (row.completed_day + 1) * dayMs);
-    const wake = nextCheckpointTime(earliest, reader, settings);
+    const wake = row.completed_day === null ? nextCheckpointTime(now, reader, settings)
+      : nextCheckpointAfterSuccess(now, row.completed_day, reader, settings);
     this.sql.exec('UPDATE checkpoint_job SET wake_at=? WHERE id=1', wake);
     return wake;
   }
@@ -79,7 +79,8 @@ export class SqliteCheckpointJobs {
         throw new LedgerFailure({ code: 'conflict', rev: row.checkpoint_rev });
       }
       const completedDay = Math.floor(now / dayMs);
-      const wake = head.revision > result.targetRev ? nextCheckpointTime((completedDay + 1) * dayMs, reader, settings) : null;
+      const wake = head.revision > result.targetRev
+        ? nextCheckpointAfterSuccess(now, completedDay, reader, settings) : null;
       this.sql.exec(`UPDATE checkpoint_job SET checkpoint_rev=?,manifest_id=?,completed_job=?,completed_day=?,wake_at=?,
         job_id=NULL,target_rev=NULL,failures=0 WHERE id=1`, result.targetRev, result.manifestId, result.jobId, completedDay, wake);
       return wake;

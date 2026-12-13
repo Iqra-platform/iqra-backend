@@ -1,6 +1,22 @@
 import { dayMs, minuteMs } from './usage';
+import { resolveLimit, type ControlSnapshot } from './control';
+import type { Plan } from './types';
 
-export type CheckpointTiming = { hourUtc: number; jitterMinutes: number; retryMaxSec: number };
+export type CheckpointTiming = { hourUtc: number; intervalDays: number; jitterMinutes: number; retryMaxSec: number };
+
+export function checkpointTiming(plan: Plan, control: ControlSnapshot): CheckpointTiming {
+  return {
+    hourUtc: Number(resolveLimit('readingSync.checkpointHourUtc', plan, control)),
+    intervalDays: Number(resolveLimit('readingSync.checkpointIntervalDays', plan, control)),
+    jitterMinutes: Number(resolveLimit('readingSync.jitterMinutes', plan, control)),
+    retryMaxSec: Number(resolveLimit('readingSync.retryMaxSec', plan, control)),
+  };
+}
+
+export function nextCheckpointAfterSuccess(now: number, completedDay: number, reader: string, settings: CheckpointTiming) {
+  const earliest = (completedDay + settings.intervalDays) * dayMs;
+  return nextCheckpointTime(Math.max(now, earliest), reader, settings);
+}
 
 export function nextCheckpointTime(now: number, reader: string, settings: CheckpointTiming) {
   let hash = 2166136261;
