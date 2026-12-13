@@ -79,7 +79,8 @@ export class SqliteReadingJournal {
       || cursor.after < state.floor || through < cursor.after || through > state.head) throw new LedgerFailure({ code: 'reset_required' });
     const rows = this.sql.exec<Stored>('SELECT * FROM change_log WHERE rev > ? AND rev <= ? ORDER BY rev LIMIT ?',
       cursor.after, through, limits.count + 1).toArray();
-    const changes = await this.page(generation, rows, limits, (row, record): ReadingChange => ({ ...record, rev: row.rev }));
+    const { values: changes } = await this.page(generation, rows, limits,
+      (row, record): ReadingChange => ({ ...record, rev: row.rev }));
     if (cursor.after < this.forGeneration(generation).floor) throw new LedgerFailure({ code: 'reset_required' });
     const hasMore = changes.length < rows.length;
     const next: ReadingPullCursor = hasMore
@@ -94,20 +95,48 @@ export class SqliteReadingJournal {
     const revision = cursor?.revision ?? state.head;
     if (cursor && (cursor.kind !== 'snapshot' || cursor.generation !== generation || !validCounter(revision)
       || revision < state.floor || revision > state.head || cursor.expiresAt <= now)) throw new LedgerFailure({ code: 'reset_required' });
+    const page = await this.snapshotPage(generation, revision, cursor?.afterKey ?? '', cursor?.expiresAt ?? now + ttlMs, limits);
+    return { records: page.records, revision, hasMore: page.hasMore, next: page.next };
+  }
+
+  async readCheckpoint(generation: string, revision: number, maxBytes: number): Promise<ReadingRecord[]> {
+    const state = this.forGeneration(generation);
+    if (!validCounter(revision) || revision < state.floor || revision > state.head) throw new LedgerFailure({ code: 'reset_required' });
+    if (!validCounter(maxBytes) || maxBytes < 2) throw new LedgerFailure({ code: 'bad_request' });
+    let checkpointBytes = 2;
+    let afterKey = '';
+    const records: ReadingRecord[] = [];
+    for (;;) {
+      const brackets = records.length ? 1 : 2;
+      const available = maxBytes - checkpointBytes + brackets;
+      if (available < 2) throw new LedgerFailure({ code: 'too_large', maxBytes });
+      const page = await this.snapshotPage(generation, revision, afterKey, 0,
+        { count: 20, bytes: available });
+      // Both pages and the whole checkpoint contain a JSON array. Account for brackets once.
+      if (page.records.length) {
+        checkpointBytes += page.bytes - brackets;
+        records.push(...page.records);
+      }
+      if (page.next.kind === 'pull') return records;
+      afterKey = page.next.afterKey;
+    }
+  }
+
+  private async snapshotPage(generation: string, revision: number, afterKey: string, expiresAt: number, limits: PageLimits) {
     const rows = this.sql.exec<Stored>(`
       SELECT change_log.* FROM sync_records JOIN change_log ON change_log.rev = (
         SELECT old.rev FROM change_log old WHERE old.record_key=sync_records.record_key AND old.winner=1 AND old.rev<=?
         ORDER BY old.rev DESC LIMIT 1
       )
       WHERE sync_records.record_key > ? ORDER BY sync_records.record_key LIMIT ?
-    `, revision, cursor?.afterKey ?? '', limits.count + 1).toArray();
-    const records = await this.page(generation, rows, limits, (_row, record) => record);
+    `, revision, afterKey, limits.count + 1).toArray();
+    const { values: records, bytes } = await this.page(generation, rows, limits, (_row, record) => record);
     if (revision < this.forGeneration(generation).floor) throw new LedgerFailure({ code: 'reset_required' });
     const hasMore = records.length < rows.length;
     const next: ReadingSnapshotCursor | ReadingPullCursor = hasMore
-      ? { kind: 'snapshot', generation, revision, afterKey: rows[records.length - 1].record_key, expiresAt: cursor?.expiresAt ?? now + ttlMs }
+      ? { kind: 'snapshot', generation, revision, afterKey: rows[records.length - 1].record_key, expiresAt }
       : { kind: 'pull', generation, after: revision };
-    return { records, revision, hasMore, next };
+    return { records, revision, hasMore, next, bytes };
   }
 
   private pending(prepared: Prepared[], head: number): Prepared[] {
@@ -169,7 +198,7 @@ export class SqliteReadingJournal {
       page.push(result);
       bytes += size;
     }
-    return page;
+    return { values: page, bytes };
   }
 
   private open(generation: string, row: Stored) {

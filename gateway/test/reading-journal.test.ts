@@ -26,6 +26,29 @@ function note(sequence: number, body: string, modifiedAt = now): ReadingOperatio
     modifiedAt, deleted: false, payload: { type: 'note', body, tags: [], createdAt: now } };
 }
 
+it('reads a bounded checkpoint across pages as of the requested revision', async () => {
+  const { stub, withJournal } = await fixture('V');
+  await withJournal(async journal => {
+    const notes = Array.from({ length: 24 }, (_, i) => ({
+      ...note(i + 2, 'ملاحظة ' + i), recordId: 'fixture-note-' + i,
+    }));
+    await journal.append(generation, 'device-a', { operations: [position(1, 40), ...notes] }, now, limits);
+    await journal.append(generation, 'device-b', { operations: [position(30, 70, now + 1)] }, now, limits);
+  });
+  await evictDurableObject(stub);
+  await withJournal(async (journal, storage) => {
+    const records = await journal.readCheckpoint(generation, 25, 100_000);
+    expect(records).toHaveLength(25);
+    expect(records.find(record => record.kind === 'position')).toMatchObject({ payload: { page: 40 } });
+    const bytes = encoder.encode(JSON.stringify(records)).byteLength;
+    expect(await journal.readCheckpoint(generation, 25, bytes)).toEqual(records);
+    await expect(journal.readCheckpoint(generation, 25, bytes - 1)).rejects.toThrow('too_large');
+    await expect(journal.readCheckpoint('another-generation', 25, bytes)).rejects.toThrow('reset_required');
+    storage.sql.exec('UPDATE sync_state SET floor=26');
+    await expect(journal.readCheckpoint(generation, 25, bytes)).rejects.toThrow('reset_required');
+  });
+});
+
 async function codec(): Promise<ReadingRecordCodec> {
   const content = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(17), 'AES-GCM', false, ['encrypt', 'decrypt']);
   const dedup = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(23), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
