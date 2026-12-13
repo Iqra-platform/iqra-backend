@@ -1,0 +1,12 @@
+# E3.2 Daily checkpoint scheduling
+
+Issue #38 · Codex · `codex/e3-2-checkpoint-scheduling` · Effort 7/10 for E3.2
+
+This isolated slice follows the [checkpoint scheduling design](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/features/drive-gateway/reading-changes.md#daily-checkpoint-and-recovery).
+
+- Persist when a dirty reader becomes due. Keep idle readers idle. Use the configured UTC hour and deterministic jitter.
+- Capture one cutoff revision and previous manifest. Preserve the job identity and cutoff across retries and Durable Object eviction.
+- Accept completion only for the claimed account generation, job and revision. A racing edit stays dirty. A deletion stops scheduling and invalidates outstanding publication.
+- Verify SQLite state with synthetic clocks and manifest pointers. E3.1 activation, Drive's immutable file format, publication under the existing Reader Ledger alarm, orphan cleanup and retention pruning remain pending. This module does not make provider requests or update deployed schema.
+
+The checkpoint job saves the next wake, pinned target revision, previously committed manifest, failures and the last completion. Failed work keeps its original target and retries with a configurable cap. A successful job schedules a later UTC day if its cutoff has already been overtaken. Tests use a synthetic head and check restart, wrong-revision completion, duplicate acknowledgement, deletion, idle readers and UTC day boundaries.
