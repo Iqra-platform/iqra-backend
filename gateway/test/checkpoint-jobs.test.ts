@@ -4,6 +4,10 @@ import { expect, it } from 'vitest';
 import { SqliteCheckpointJobs, migrateCheckpointJobs } from '../src/adapters/cloudflare/ledger/checkpoint-jobs';
 import { nextCheckpointTime } from '../src/core/checkpoint-time';
 import { dayMs, minuteMs } from '../src/core/usage';
+import type { Ctx, ReadingOperation, ReadingRecord } from '../src/core/types';
+import { isNewerReadingRecord, readingKey } from '../src/core/reading-order';
+import { FakeLedger } from './fakes/fake-ledger';
+import { FakeClock, FakeDrive, FakeIds } from './fakes/services';
 
 const reader = 'checkpoint-reader';
 const generation = 'generation-a';
@@ -100,4 +104,87 @@ it('does not schedule twice on one UTC day when another edit arrives after a cle
     sql.exec('UPDATE synthetic_head SET revision=2');
     expect(jobs.markDirty(reader, due, timing)).toBe(due + dayMs);
   });
+});
+
+it('restores the published cutoff and replays a racing edit after a failed Drive checkpoint', async () => {
+  const { stub, withJobs } = fixture('g');
+  const clock = new FakeClock(today);
+  const drive = new FakeDrive(clock, new FakeIds());
+  const ledger = new FakeLedger(clock);
+  const fileOwner = { accessToken: 'synthetic', expiresAt: today + 4 * dayMs };
+  drive.authorize(fileOwner, reader);
+  const profile = { id: 'synthetic-reader', email: 'synthetic@example.test' };
+  const session = await ledger.signIn(reader, {
+    profile,
+    device: { installId: 'install-a', platform: 'web' }, installHash: 'synthetic', netHash: null,
+    grant: { refreshEnc: 'synthetic', keyVersion: 1, scopes: 'drive.appdata', status: 'ok' },
+  });
+  const ctx = (): Ctx => ({ sid: session.sid, installId: 'install-a', requestId: 'fixture', limitsVersion: 1, now: clock.now() });
+  const bookId = '86c50533-bef0-4312-83ef-dac359268003';
+  const edit = (index: number): ReadingOperation => ({
+    opId: '018fd313-0654-7562-b346-00000000000' + index, kind: 'position', bookId, recordId: bookId,
+    modifiedAt: today + index, deleted: false, payload: { format: 'pdf', page: index },
+  });
+  const before = await ledger.snapshot(reader, ctx());
+  const firstAppend = await ledger.append(reader, ctx(), [edit(1)]);
+  const first = await withJobs((jobs, sql) => {
+    sql.exec('INSERT INTO synthetic_head VALUES (?,?)', generation, firstAppend.revision);
+    jobs.markDirty(reader, today, timing);
+    return jobs.begin(due)!;
+  });
+
+  // Represent a published snapshot with a synthetic Drive fixture. No production manifest format is implied.
+  const stage = async (target: number) => {
+    const { changes } = await ledger.changesAfter(reader, ctx(), before.nextCursor);
+    const records = new Map<string, ReadingRecord>();
+    for (const { rev, ...record } of changes) {
+      if (rev > target) continue;
+      const key = readingKey(record);
+      const current = records.get(key);
+      if (!current || isNewerReadingRecord(record, current)) records.set(key, record);
+    }
+    return drive.createAppData(fileOwner, 'synthetic-checkpoint', new Response(JSON.stringify([...records.values()])).body!);
+  };
+  const firstFile = await stage(first.targetRev);
+  await withJobs(jobs => jobs.complete(generation, { ...first, manifestId: firstFile.id }, reader, due, timing));
+
+  const secondAppend = await ledger.append(reader, ctx(), [edit(2)]);
+  const resumeAt = (await ledger.snapshot(reader, ctx())).nextCursor;
+  const nextDue = due + dayMs;
+  const second = await withJobs((jobs, sql) => {
+    sql.exec('UPDATE synthetic_head SET revision=?', secondAppend.revision);
+    jobs.markDirty(reader, today + dayMs, timing);
+    return jobs.begin(nextDue)!;
+  });
+  expect(second).toMatchObject({ targetRev: 2, previousManifest: firstFile.id });
+  const racing = await ledger.append(reader, ctx(), [edit(3)]);
+  drive.failNext('createAppData');
+  await expect(stage(second.targetRev)).rejects.toThrow('Synthetic Drive failure');
+  expect(await new Response(await drive.download(fileOwner, firstFile.id)).json()).toMatchObject([{ payload: { page: 1 } }]);
+  await withJobs((jobs, sql) => {
+    sql.exec('UPDATE synthetic_head SET revision=?', racing.revision);
+    expect(sql.exec('SELECT checkpoint_rev,manifest_id FROM checkpoint_job').one())
+      .toEqual({ checkpoint_rev: 1, manifest_id: firstFile.id });
+    jobs.retry(generation, second.jobId, nextDue, timing);
+  });
+  await evictDurableObject(stub);
+  const retryAt = nextDue + minuteMs;
+  expect(await withJobs(jobs => jobs.begin(retryAt))).toEqual(second);
+  const published = await stage(second.targetRev);
+  expect(await withJobs(jobs => jobs.complete(generation, { ...second, manifestId: published.id }, reader, retryAt, timing)))
+    .toBe(nextDue + dayMs);
+  const restored = await new Response(await drive.download(fileOwner, published.id)).json<ReadingRecord[]>();
+  expect(restored).toMatchObject([{ payload: { page: 2 } }]);
+  const freshSession = await ledger.signIn(reader, {
+    profile, device: { installId: 'install-b', platform: 'web' }, installHash: 'synthetic-b', netHash: null,
+  });
+  const fresh = { ...ctx(), installId: 'install-b', sid: freshSession.sid };
+  expect(await ledger.append(reader, ctx(), [edit(3)])).toMatchObject({ revision: 3 });
+  const delta = await ledger.changesAfter(reader, fresh, resumeAt);
+  expect(delta.changes).toMatchObject([{ rev: 3, payload: { page: 3 } }]);
+  const { rev: appliedRevision, ...latest } = delta.changes[0];
+  expect(appliedRevision).toBe(3);
+  expect(isNewerReadingRecord(latest, restored[0])).toBe(true);
+  expect((await ledger.snapshot(reader, fresh)).records).toEqual([latest]);
+  expect((await ledger.changesAfter(reader, fresh, delta.nextCursor)).changes).toEqual([]);
 });
