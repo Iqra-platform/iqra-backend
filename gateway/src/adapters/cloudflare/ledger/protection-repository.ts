@@ -57,7 +57,7 @@ export class SqliteProtection {
     });
   }
 
-  private enqueue(account: Account, now: number, body: EventBody) {
+  enqueue(account: Account, now: number, body: EventBody) {
     const id = this.eventId(now);
     const event = { ...body, id, v: 1, at: now, rk: account.rk, accountId: account.account_id };
     this.sql.exec('INSERT INTO outbox (id, kind, payload, created_at, next_at) VALUES (?, ?, ?, ?, ?)',

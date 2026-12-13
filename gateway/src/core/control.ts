@@ -2,7 +2,7 @@ import { limits, type LimitKey } from '@iqra/contracts/limits';
 import type { AccountState, LedgerError, Plan } from './types';
 
 export const controlCacheMs = 60_000;
-type LimitValue = boolean | number | readonly number[];
+export type LimitValue = boolean | number | readonly number[];
 type SwitchKey = {
   [K in LimitKey]: (typeof limits)[K]['type'] extends 'boolean' ? K : never;
 }[LimitKey];
@@ -70,11 +70,11 @@ export function featureError(
 
 export type { SwitchKey };
 
-function isLimitKey(key: string): key is LimitKey {
+export function isLimitKey(key: string): key is LimitKey {
   return Object.hasOwn(limits, key);
 }
 
-function isLimitValue(key: LimitKey, value: unknown): value is LimitValue {
+export function isLimitValue(key: LimitKey, value: unknown): value is LimitValue {
   const definition = limits[key];
   switch (definition.type) {
     case 'boolean':

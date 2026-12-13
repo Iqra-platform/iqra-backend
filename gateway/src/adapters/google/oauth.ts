@@ -47,6 +47,10 @@ export class GoogleOAuth implements OAuthClient, GoogleIdentityVerifier {
 
   async revoke(token: string) {
     const response = await this.post(revokeEndpoint, { token });
+    if (response.status === 400) {
+      const body = await response.json<{ error?: string }>().catch(() => null);
+      if (body?.error === 'invalid_token') return;
+    }
     if (!response.ok) throw new GoogleOAuthFailure('google_error');
   }
 
