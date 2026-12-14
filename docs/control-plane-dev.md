@@ -43,3 +43,10 @@ Use [the reviewed service template](../control-plane/deploy/cloud-run-dev.templa
 4. Enable approved Worker-to-Cloud-Run identity and the dashboard path in a later change. Use a fixture account to verify limits and backup scheduling before adding live event producers. When tools have edited Control directly in a Dev environment, compare the existing values before the first dashboard edit.
 
 To roll back a failed first rollout, keep the service disconnected and revoke only the approved test invoker with the owner's permission. Do not remove the database or unlink billing as part of service rollback.
+## Communication candidate
+
+The first private revision is a synthetic-data smoke. Use a dedicated Dev project and empty Dev database. The service itself stays private through Cloud Run IAM. Leave the dynamic plan write flag, in-app campaign send flag, and reader feature flags disabled during this first test. Campaign drafts and the tier catalog remain available to approved admin identities after their Access settings are configured.
+
+Before configuring live Gateway calls, approve a caller that can obtain a Google-signed ID token for this service and grant it only the service-level Invoker role. The application still checks the Gateway HMAC on reader operations and the expected Cloudflare Access audience and role on admin routes. Do not send authentication tokens in chat. Test app-level failures after entering through an approved platform identity. [Cloud Run service identities](https://docs.cloud.google.com/run/docs/authenticating/service-to-service)
+
+The packaged fixture verifies the application with synthetic data before any IAM or network configuration is applied. It boots with 512 MiB and one CPU, checks readiness, submits a signed identity event twice, checks denial for unsigned support requests, and submits the same signed support request twice to confirm one receipt. Run with the exact local image tag in IQRA_TEST_CONTAINER_IMAGE. This test covers the application container, PostgreSQL, and HMAC. The hosted IAM invocation and real device behavior still need Dev verification.
