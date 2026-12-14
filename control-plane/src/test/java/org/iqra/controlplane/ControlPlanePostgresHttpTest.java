@@ -245,8 +245,10 @@ class ControlPlanePostgresHttpTest {
                     .getStatusCode().value());
             String accountId = "ecbe1982-6c92-4262-97b6-87d4231407a0";
             var fixture = json.createObjectNode();
-            fixture.putArray("messages").add(create(91, accountId, "packaged-reader", "synthetic@example.test"));
-            var firstDelivery = body(packagedPost(client, origin, INGEST, fixture));
+            fixture.putArray("messages").add(create(91, accountId, "packaged-reader", "synthetic@example.com"));
+            var admitted = packagedPost(client, origin, INGEST, fixture);
+            assertEquals(200, admitted.getStatusCode().value(), () -> String.valueOf(admitted.getBody()));
+            var firstDelivery = body(admitted);
             assertEquals(1, firstDelivery.path("accepted").asInt());
             assertEquals(1, body(packagedPost(client, origin, INGEST, fixture)).path("duplicates").asInt());
 
