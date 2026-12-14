@@ -3,6 +3,7 @@ package org.iqra.controlplane.campaign;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,12 +25,15 @@ import org.springframework.web.bind.annotation.*;
 class CampaignController {
     private static final int MAX_DRAFT_BODY = 8192;
     private final CampaignDrafts campaigns;
+    private final CampaignDelivery delivery;
     private final ObjectReader reader;
 
-    CampaignController(CampaignDrafts campaigns, ObjectMapper json) {
+    CampaignController(CampaignDrafts campaigns, CampaignDelivery delivery, ObjectMapper json) {
         this.campaigns = campaigns;
+        this.delivery = delivery;
         reader = json.reader().with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
                 .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
     }
 
@@ -64,7 +68,28 @@ class CampaignController {
         if (!owner(request)) return reject(403, "feature_disabled");
         var input = body(request, CampaignInput.Preview.class);
         if (input.revision() == null || input.revision() < 1) throw new CampaignInput.Invalid();
-        return result(200, campaigns.preview(id, input.revision()));
+        return result(200, delivery.preview(id, input.revision(), actor(request)));
+    }
+
+    @PostMapping(path = "/admin/campaigns/{id}/send", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> send(@PathVariable UUID id, HttpServletRequest request) throws IOException {
+        if (!owner(request)) return reject(403, "feature_disabled");
+        var input = body(request, JsonNode.class);
+        var revision = input.path("revision");
+        var confirmation = input.path("confirmation");
+        var confirmAll = input.path("confirmAll");
+        if (!input.isObject() || input.size() != 3 || !revision.isIntegralNumber() || !revision.canConvertToLong()
+                || revision.asLong() < 1 || !confirmation.isTextual() || !confirmAll.isBoolean()) {
+            throw new CampaignInput.Invalid();
+        }
+        UUID token;
+        try {
+            token = UUID.fromString(confirmation.asText());
+            if (!token.toString().equalsIgnoreCase(confirmation.asText())) throw new CampaignInput.Invalid();
+        } catch (IllegalArgumentException failure) {
+            throw new CampaignInput.Invalid();
+        }
+        return result(200, delivery.send(id, revision.asLong(), token, confirmAll.asBoolean(), actor(request)));
     }
 
     private <T> T body(HttpServletRequest request, Class<T> type) throws IOException {
@@ -99,6 +124,9 @@ class CampaignController {
             throw new CampaignInput.Invalid();
         }
     }
+
+    @ExceptionHandler(CampaignInput.Disabled.class)
+    ResponseEntity<?> disabled() { return reject(403, "feature_disabled"); }
 
     @ExceptionHandler(CampaignInput.Invalid.class)
     ResponseEntity<?> invalid() { return reject(422, "invalid_campaign"); }

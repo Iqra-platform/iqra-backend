@@ -460,7 +460,7 @@ paths:
   /internal/support/inbox:
     post:
       operationId: listSupportInbox
-      summary: List private ticket updates
+      summary: List private ticket updates and delivered campaigns
       requestBody:
         required: true
         content:
@@ -519,6 +519,7 @@ paths:
                           type: string
                           enum:
                             - support
+                            - campaign
                         target:
                           type: object
                           additionalProperties: false
@@ -527,10 +528,12 @@ paths:
                               type: string
                               enum:
                                 - support
+                                - library
+                                - badges
+                                - contact
                             ticketId: *a1
                           required:
                             - kind
-                            - ticketId
                         readAt:
                           anyOf:
                             - *a3
@@ -561,7 +564,7 @@ paths:
   /internal/support/read-inbox:
     post:
       operationId: markSupportInbox
-      summary: Mark owned ticket updates as read
+      summary: Mark owned inbox items as read
       requestBody:
         required: true
         content:
@@ -600,6 +603,62 @@ paths:
       responses:
         "204":
           description: Success
+        default: *a8
+  /internal/support/preferences:
+    post:
+      operationId: getNotificationPreferences
+      summary: Read notification preferences for the authenticated reader
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk: { type: string, minLength: 1, maxLength: 128 }
+                input: { type: object, additionalProperties: false }
+              required: [accountId, rk, input]
+      responses:
+        "200":
+          description: Preferences with opt-out defaults until explicit consent
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  newsEnabled: { type: boolean }
+                  revision: { type: integer, minimum: 1 }
+                required: [newsEnabled, revision]
+        default: *a8
+  /internal/support/set-preferences:
+    post:
+      operationId: setNotificationPreferences
+      summary: Update the authenticated reader's notification preferences
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk: { type: string, minLength: 1, maxLength: 128 }
+                input:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    newsEnabled: { type: boolean }
+                    revision: { type: integer, minimum: 1 }
+                    locale: { type: string, enum: [en, ar] }
+                  required: [newsEnabled, revision, locale]
+              required: [accountId, rk, input]
+      responses:
+        "204":
+          description: Preferences updated
         default: *a8
 components:
   securitySchemes:

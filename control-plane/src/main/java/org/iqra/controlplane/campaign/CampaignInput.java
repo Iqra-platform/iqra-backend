@@ -33,6 +33,7 @@ record CampaignInput(String titleAr, String bodyAr, String titleEn, String bodyE
 
     record Preview(Long revision) {}
 
+    static final class Disabled extends RuntimeException {}
     static final class Invalid extends RuntimeException {}
     static final class Conflict extends RuntimeException {}
     static final class Missing extends RuntimeException {}

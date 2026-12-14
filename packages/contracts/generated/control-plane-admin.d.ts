@@ -427,6 +427,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/campaigns/{id}/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver a confirmed in-app campaign to opted-in readers
+         * @description The prior preview must be current. Replaying the committed confirmation returns the same result.
+         */
+        post: operations["sendInAppCampaign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1804,6 +1826,54 @@ export interface operations {
                         matchingAccounts: number;
                         /** @constant */
                         deliveryEstimateAvailable: false;
+                        confirmation: string | null;
+                        eligibleAccounts: number;
+                        withinLimit: boolean;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    sendInAppCampaign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    /** Format: uuid */
+                    confirmation: string;
+                    confirmAll: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Accounts receiving the campaign in their inbox */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        deliveredAccounts: number;
                     };
                 };
             };

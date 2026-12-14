@@ -53,7 +53,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 @Testcontainers(disabledWithoutDocker = true)
 @ActiveProfiles("service")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "iqra.campaign.in-app-delivery-enabled=true")
 class ControlPlanePostgresHttpTest {
     private static final String KEY = Base64.getUrlEncoder().encodeToString(new byte[32]);
     private static final String INGEST = "/internal/ingest";
@@ -471,6 +472,136 @@ class ControlPlanePostgresHttpTest {
                 .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false),
                 event(37, "account.deleted", newer, "campaign-newer")
                 .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false)).getStatusCode().value());
+    }
+
+
+    @Test
+    void deliversOnlyToConfirmedOptedInAccountsAndKeepsReadCutoffStable() throws Exception {
+        String first = "ecbe1982-6c92-4262-97b6-87d423140775";
+        String removed = "ecbe1982-6c92-4262-97b6-87d423140776";
+        String late = "ecbe1982-6c92-4262-97b6-87d423140777";
+        assertEquals(200, send(create(41, first, "delivery-first", "first@example.com"),
+                create(42, removed, "delivery-removed", "removed@example.com"),
+                create(43, late, "delivery-late", "late@example.com")).getStatusCode().value());
+
+        var empty = json.createObjectNode();
+        var firstPreference = body(support("preferences", first, "delivery-first", empty));
+        assertEquals(false, firstPreference.path("newsEnabled").asBoolean(true));
+        assertEquals(1, firstPreference.path("revision").asInt());
+        var optedIn = json.createObjectNode().put("newsEnabled", true).put("revision", 1).put("locale", "ar");
+        assertEquals(204, support("set-preferences", first, "delivery-first", optedIn).getStatusCode().value());
+        assertEquals(204, support("set-preferences", removed, "delivery-removed", optedIn).getStatusCode().value());
+        assertEquals(409, support("set-preferences", first, "delivery-first", optedIn).getStatusCode().value());
+        var before = body(support("inbox", first, "delivery-first", empty));
+
+        when(access.decode("delivery-admin")).thenReturn(Jwt.withTokenValue("delivery-admin").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        when(access.decode("delivery-support")).thenReturn(Jwt.withTokenValue("delivery-support").header("alg", "RS256")
+                .claim("email", "support@example.com").build());
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Idempotency-Key", "delivery-fixture");
+        headers.set("Cf-Access-Jwt-Assertion", "delivery-admin");
+        var draft = json.createObjectNode().put("titleAr", "أهلا").put("bodyAr", "Arabic headline")
+                .put("titleEn", "Hello").put("bodyEn", "Read today")
+                .put("accountAge", "all").put("destination", "support").put("channel", "in_app");
+        var created = http.postForEntity("/admin/campaigns", new HttpEntity<>(draft, headers), JsonNode.class);
+        assertEquals(201, created.getStatusCode().value());
+        var path = "/admin/campaigns/" + body(created).path("id").asText();
+        var revision = json.createObjectNode().put("revision", 1);
+        var preview = body(http.postForEntity(path + "/preview", new HttpEntity<>(revision, headers), JsonNode.class));
+        assertEquals(2, preview.path("eligibleAccounts").asInt(-1));
+        var confirm = revision.deepCopy().put("confirmation", preview.path("confirmation").asText()).put("confirmAll", false);
+        assertEquals(422, http.postForEntity(path + "/send", new HttpEntity<>(confirm, headers), JsonNode.class)
+                .getStatusCode().value());
+        confirm.put("confirmAll", true);
+        headers.set("Cf-Access-Jwt-Assertion", "delivery-support");
+        assertEquals(403, http.postForEntity(path + "/send", new HttpEntity<>(confirm, headers), JsonNode.class)
+                .getStatusCode().value());
+        headers.set("Cf-Access-Jwt-Assertion", "delivery-admin");
+        var optedOut = json.createObjectNode().put("newsEnabled", false).put("revision", 2).put("locale", "en");
+        assertEquals(204, support("set-preferences", removed, "delivery-removed", optedOut).getStatusCode().value());
+        assertEquals(204, support("set-preferences", late, "delivery-late", optedIn).getStatusCode().value());
+
+        var delivered = http.postForEntity(path + "/send", new HttpEntity<>(confirm, headers), JsonNode.class);
+        assertEquals(200, delivered.getStatusCode().value());
+        assertEquals(1, body(delivered).path("deliveredAccounts").asInt());
+        assertEquals(body(delivered), body(http.postForEntity(path + "/send", new HttpEntity<>(confirm, headers), JsonNode.class)));
+        var changed = http.exchange(path, HttpMethod.PUT, new HttpEntity<>(draft.put("revision", 1), headers), JsonNode.class);
+        assertEquals(409, changed.getStatusCode().value());
+        assertEquals(0, body(support("inbox", removed, "delivery-removed", empty)).path("items").size());
+        assertEquals(0, body(support("inbox", late, "delivery-late", empty)).path("items").size());
+
+        var oldCutoff = json.createObjectNode().put("through", before.path("cutoff").asText());
+        assertEquals(204, support("read-inbox", first, "delivery-first", oldCutoff).getStatusCode().value());
+        var feed = body(support("inbox", first, "delivery-first", json.createObjectNode().put("locale", "ar")));
+        var item = feed.path("items").get(0);
+        assertEquals(1, feed.path("unreadCount").asInt());
+        assertEquals("campaign", item.path("source").asText());
+        assertEquals("أهلا", item.path("title").asText());
+        assertEquals("contact", item.path("target").path("kind").asText());
+        var itemRequest = json.createObjectNode();
+        itemRequest.putArray("ids").add(item.path("id").asText());
+        assertEquals(204, support("read-inbox", late, "delivery-late", itemRequest).getStatusCode().value());
+        assertEquals(1, body(support("inbox", first, "delivery-first", empty)).path("unreadCount").asInt());
+        var cutoff = json.createObjectNode().put("through", feed.path("cutoff").asText());
+        assertEquals(409, support("read-inbox", late, "delivery-late", cutoff).getStatusCode().value());
+        assertEquals(204, support("read-inbox", first, "delivery-first", cutoff).getStatusCode().value());
+        assertEquals(0, body(support("inbox", first, "delivery-first", empty)).path("unreadCount").asInt());
+
+        assertEquals(200, send(event(44, "account.deleted", first, "delivery-first")
+                .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false),
+                event(45, "account.deleted", removed, "delivery-removed")
+                        .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false),
+                event(46, "account.deleted", late, "delivery-late")
+                        .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false)).getStatusCode().value());
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.campaign_inbox WHERE account_id=?", UUID.fromString(first)));
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.notification_preferences WHERE account_id=?", UUID.fromString(first)));
+    }
+
+
+    @Test
+    void refusesConfirmationWhenAnInAppAudienceExceedsTheLimit() throws Exception {
+        try (var connection = owner(); var sql = connection.createStatement()) {
+            sql.executeUpdate("""
+                    INSERT INTO iqra.accounts(id, rk, created_at, identity_observed)
+                    SELECT gen_random_uuid(), 'campaign-cap-' || n, CURRENT_TIMESTAMP, true
+                    FROM generate_series(1, 202) AS n
+                    """);
+            sql.executeUpdate("""
+                    INSERT INTO iqra.notification_preferences(account_id, news_enabled, locale, revision)
+                    SELECT id, true, 'en', 2 FROM iqra.accounts WHERE rk LIKE 'campaign-cap-%'
+                    """);
+        }
+        try {
+            when(access.decode("audience-owner")).thenReturn(Jwt.withTokenValue("audience-owner").header("alg", "RS256")
+                    .claim("email", "owner@example.com").build());
+            var headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.set("Idempotency-Key", "audience-cap-fixture");
+            headers.set("Cf-Access-Jwt-Assertion", "audience-owner");
+            var draft = json.createObjectNode().put("titleAr", "Title").put("bodyAr", "Body")
+                    .put("titleEn", "Title").put("bodyEn", "Body").put("planCode", "free")
+                    .put("accountAge", "under_7_days").put("destination", "library").put("channel", "in_app");
+            var created = http.postForEntity("/admin/campaigns", new HttpEntity<>(draft, headers), JsonNode.class);
+            assertEquals(201, created.getStatusCode().value());
+            var path = "/admin/campaigns/" + body(created).path("id").asText();
+            var revision = json.createObjectNode().put("revision", 1);
+            var preview = body(http.postForEntity(path + "/preview", new HttpEntity<>(revision, headers), JsonNode.class));
+            assertEquals(202, preview.path("eligibleAccounts").asInt(-1));
+            assertEquals(false, preview.path("withinLimit").asBoolean(true));
+            assertEquals(true, preview.path("confirmation").isNull());
+            assertEquals(0, scalar("SELECT count(*) FROM iqra.campaign_previews WHERE campaign_id=?",
+                    UUID.fromString(body(created).path("id").asText())));
+        } finally {
+            try (var connection = owner(); var sql = connection.createStatement()) {
+                sql.executeUpdate("""
+                        DELETE FROM iqra.notification_preferences WHERE account_id IN (
+                            SELECT id FROM iqra.accounts WHERE rk LIKE 'campaign-cap-%')
+                        """);
+                sql.executeUpdate("DELETE FROM iqra.accounts WHERE rk LIKE 'campaign-cap-%'");
+            }
+        }
     }
 
     private static void migrate(String file, String schema, String history, boolean assumeRole) throws Exception {

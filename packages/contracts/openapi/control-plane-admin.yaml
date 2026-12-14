@@ -2045,11 +2045,65 @@ paths:
                     minimum: 0
                   deliveryEstimateAvailable:
                     const: false
+                  confirmation:
+                    anyOf:
+                      - type: string
+                        format: uuid
+                      - type: "null"
+                  eligibleAccounts:
+                    type: integer
+                    minimum: 0
+                  withinLimit:
+                    type: boolean
                 required:
                   - revision
                   - cutoff
                   - matchingAccounts
                   - deliveryEstimateAvailable
+                  - confirmation
+                  - eligibleAccounts
+                  - withinLimit
+        default: *a10
+  /admin/campaigns/{id}/send:
+    parameters:
+      - *a13
+    post:
+      operationId: sendInAppCampaign
+      summary: Deliver a confirmed in-app campaign to opted-in readers
+      description: The prior preview must be current. Replaying the committed confirmation returns the same result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: *a12
+                confirmation:
+                  type: string
+                  format: uuid
+                confirmAll:
+                  type: boolean
+              required:
+                - revision
+                - confirmation
+                - confirmAll
+      responses:
+        "200":
+          description: Accounts receiving the campaign in their inbox
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  deliveredAccounts:
+                    type: integer
+                    minimum: 1
+                    maximum: 200
+                required:
+                  - deliveredAccounts
         default: *a10
 components:
   securitySchemes:

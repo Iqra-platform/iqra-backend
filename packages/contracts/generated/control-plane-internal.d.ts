@@ -98,7 +98,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** List private ticket updates */
+        /** List private ticket updates and delivered campaigns */
         post: operations["listSupportInbox"];
         delete?: never;
         options?: never;
@@ -115,8 +115,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Mark owned ticket updates as read */
+        /** Mark owned inbox items as read */
         post: operations["markSupportInbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read notification preferences for the authenticated reader */
+        post: operations["getNotificationPreferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/set-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update the authenticated reader's notification preferences */
+        post: operations["setNotificationPreferences"];
         delete?: never;
         options?: never;
         head?: never;
@@ -710,12 +744,12 @@ export interface operations {
                             title: string;
                             body: string;
                             /** @enum {string} */
-                            source: "support";
+                            source: "support" | "campaign";
                             target: {
                                 /** @enum {string} */
-                                kind: "support";
+                                kind: "support" | "library" | "badges" | "contact";
                                 /** Format: uuid */
-                                ticketId: string;
+                                ticketId?: string;
                             };
                             readAt: string | null;
                             /** Format: date-time */
@@ -766,6 +800,98 @@ export interface operations {
         };
         responses: {
             /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    getNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: Record<string, never>;
+                };
+            };
+        };
+        responses: {
+            /** @description Preferences with opt-out defaults until explicit consent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        newsEnabled: boolean;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    setNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        newsEnabled: boolean;
+                        revision: number;
+                        /** @enum {string} */
+                        locale: "en" | "ar";
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Preferences updated */
             204: {
                 headers: {
                     [name: string]: unknown;

@@ -34,14 +34,17 @@ class SupportController {
     private final StaffSupport staff;
     private final SupportInbox inbox;
     private final SupportPolicy policy;
+    private final NotificationPreferences preferences;
 
-    SupportController(ObjectMapper json, SupportTickets tickets, StaffSupport staff, SupportInbox inbox, SupportPolicy policy) {
+    SupportController(ObjectMapper json, SupportTickets tickets, StaffSupport staff, SupportInbox inbox,
+                      SupportPolicy policy, NotificationPreferences preferences) {
         this.reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
         this.tickets = tickets;
         this.staff = staff;
         this.inbox = inbox;
         this.policy = policy;
+        this.preferences = preferences;
     }
 
     @PostMapping(path = "/internal/support/{action}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -69,6 +72,17 @@ class SupportController {
                 String locale = input.has("locale") ? literal(input, "locale", Set.of("ar", "en")) : "en";
                 yield ok(inbox.list(identity, cursor(plain(input, "cursor", 128, true, true)),
                         pageSize(input), unread.asBoolean(false), locale));
+            }
+            case "preferences" -> {
+                fields(input);
+                yield ok(preferences.read(identity));
+            }
+            case "set-preferences" -> {
+                fields(input, "newsEnabled", "revision", "locale");
+                var enabled = input.path("newsEnabled");
+                if (!enabled.isBoolean()) throw invalid();
+                preferences.write(identity, enabled.asBoolean(), literal(input, "locale", Set.of("ar", "en")), revision(input));
+                yield ResponseEntity.noContent().headers(PRIVATE_HEADERS).build();
             }
             case "read-inbox" -> {
                 markInbox(identity, input);

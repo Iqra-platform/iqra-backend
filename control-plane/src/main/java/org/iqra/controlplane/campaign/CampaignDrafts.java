@@ -40,7 +40,6 @@ class CampaignDrafts {
                  String channel, String planCode, String accountAge, String destination) {}
     record Page(List<Draft> items, String nextCursor) {}
     record Cursor(OffsetDateTime at, UUID id) {}
-    record Audience(long revision, Instant cutoff, long matchingAccounts, boolean deliveryEstimateAvailable) {}
     private record Creation(UUID id, String hash, Instant createdAt) {}
 
     Page list(Cursor cursor, int limit) {
@@ -87,6 +86,9 @@ class CampaignDrafts {
         }
         Draft previous = load(id, true);
         if (previous.revision() != input.revision()) throw new CampaignInput.Conflict();
+        if (Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT FROM iqra.campaign_dispatches WHERE campaign_id = ?)
+                """, Boolean.class, id))) throw new CampaignInput.Conflict();
         checkPlan(input.planCode());
         long revision = previous.revision() + 1;
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -95,32 +97,9 @@ class CampaignDrafts {
                   plan_code = ?, account_age = ?, destination = ?, revision = ?, updated_at = ? WHERE id = ?
                 """, input.titleAr(), input.bodyAr(), input.titleEn(), input.bodyEn(), input.channel(),
                 input.planCode(), input.accountAge(), input.destination(), revision, ts(now), id);
+        db.update("DELETE FROM iqra.campaign_previews WHERE campaign_id = ?", id);
         audit(actor, id, "campaign.draft.updated", revision);
         return draft(id, revision, now, input);
-    }
-
-    @Transactional
-    public Audience preview(UUID id, long revision) {
-        Draft draft = load(id, true);
-        if (draft.revision() != revision) throw new CampaignInput.Conflict();
-        Instant cutoff = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        OffsetDateTime at = ts(cutoff);
-        String filter = switch (draft.accountAge()) {
-            case "under_7_days" -> " AND created_at > (?::timestamptz - interval '168 hours')";
-            case "days_7_to_29" -> " AND created_at <= (?::timestamptz - interval '168 hours')"
-                    + " AND created_at > (?::timestamptz - interval '720 hours')";
-            case "at_least_30_days" -> " AND created_at <= (?::timestamptz - interval '720 hours')";
-            default -> "";
-        };
-        var args = new java.util.ArrayList<>(java.util.Arrays.asList(at, draft.planCode(), draft.planCode()));
-        if (!filter.isEmpty()) args.add(at);
-        if ("days_7_to_29".equals(draft.accountAge())) args.add(at);
-        long count = db.queryForObject("""
-                SELECT count(*) FROM iqra.accounts WHERE identity_observed AND deleted_at IS NULL
-                  AND state IN ('active', 'throttled') AND created_at <= ?
-                  AND (?::text IS NULL OR plan_code = ?)
-                """ + filter, Long.class, args.toArray());
-        return new Audience(revision, cutoff, count, false);
     }
 
     private void checkPlan(String code) {
@@ -129,7 +108,7 @@ class CampaignDrafts {
                 Boolean.class, code))) throw new CampaignInput.Invalid();
     }
 
-    private Draft load(UUID id, boolean lock) {
+    Draft load(UUID id, boolean lock) {
         return db.query("SELECT * FROM iqra.campaign_drafts WHERE id = ?" + (lock ? " FOR UPDATE" : ""),
                 (row, index) -> row(row), id).stream().findFirst().orElseThrow(CampaignInput.Missing::new);
     }

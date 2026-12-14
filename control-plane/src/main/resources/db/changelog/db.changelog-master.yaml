@@ -35,3 +35,6 @@ databaseChangeLog:
   - include:
       file: 010-support-policy.sql
       relativeToChangelogFile: true
+  - include:
+      file: 011-campaign-delivery.sql
+      relativeToChangelogFile: true
