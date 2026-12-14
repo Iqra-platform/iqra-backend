@@ -9,3 +9,9 @@ Local implementation based on the E6.3 stack. The product behavior and acceptanc
 - Before enabling real data, settle retention and connect signed session transport. Badge and campaign dispatch, push, dynamic tier publication and pricing have separate dependencies. The support inbox contains support updates only in this slice.
 
 Check with control-plane gradlew test and the packages/contracts lint/check commands. Synthetic PostgreSQL fixtures cover authorization, length validation, quotas, lost-response idempotency, private replies, mark-all and deletion.
+
+## Campaign draft and plan catalog slices
+
+Campaign draft endpoints allow an owner to save, edit and preview bilingual notices. An estimate counts projected active or throttled accounts that match the plan and UTC account-age filters. A cutoff is returned for display. There is no recipient snapshot or delivery operation. The response capability explicitly marks delivery estimates unavailable until preference and installation data exist.
+
+The plan endpoint reads the existing PostgreSQL catalog and current control settings revision. Liquibase adds bilingual names with legacy fallback. Catalog publication is read-only and returns writable false. Existing plan codes, effective limits and entitlements keep their current storage and publication route.

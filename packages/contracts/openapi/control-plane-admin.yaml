@@ -1747,6 +1747,256 @@ paths:
           $ref: '#/components/responses/Error403'
         '503':
           $ref: '#/components/responses/Error503'
+  /admin/campaigns:
+    get:
+      operationId: listCampaignDrafts
+      summary: List saved campaign drafts
+      parameters:
+        - in: query
+          name: cursor
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Draft page
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items: &a9
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: &a11
+                          type: string
+                          format: uuid
+                        revision: &a12
+                          type: integer
+                          minimum: 1
+                          maximum: 9007199254740991
+                        updatedAt: &a14
+                          type: string
+                          format: date-time
+                        titleAr: &a1
+                          type: string
+                          minLength: 1
+                          maxLength: 60
+                        bodyAr: &a2
+                          type: string
+                          minLength: 1
+                          maxLength: 240
+                        titleEn: &a3
+                          type: string
+                          minLength: 1
+                          maxLength: 60
+                        bodyEn: &a4
+                          type: string
+                          minLength: 1
+                          maxLength: 240
+                        channel: &a5
+                          type: string
+                          enum:
+                            - in_app
+                            - push
+                            - both
+                        planCode: &a6
+                          anyOf:
+                            - type: string
+                              minLength: 1
+                              maxLength: 40
+                            - type: "null"
+                        accountAge: &a7
+                          type: string
+                          enum:
+                            - all
+                            - under_7_days
+                            - days_7_to_29
+                            - at_least_30_days
+                        destination: &a8
+                          type: string
+                          enum:
+                            - library
+                            - badges
+                            - support
+                      required:
+                        - id
+                        - revision
+                        - updatedAt
+                        - titleAr
+                        - bodyAr
+                        - titleEn
+                        - bodyEn
+                        - channel
+                        - planCode
+                        - accountAge
+                        - destination
+                  nextCursor:
+                    anyOf:
+                      - type: string
+                        minLength: 1
+                        maxLength: 128
+                      - type: "null"
+                required:
+                  - items
+                  - nextCursor
+        default: &a10
+          description: Request rejected or dependency unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 240
+                required:
+                  - error
+                  - message
+    post:
+      operationId: createCampaignDraft
+      summary: Create a bilingual campaign draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                titleAr: *a1
+                bodyAr: *a2
+                titleEn: *a3
+                bodyEn: *a4
+                channel: *a5
+                planCode: *a6
+                accountAge: *a7
+                destination: *a8
+              required:
+                - titleAr
+                - bodyAr
+                - titleEn
+                - bodyEn
+                - channel
+                - planCode
+                - accountAge
+                - destination
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema: *a9
+        default: *a10
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]+$
+  /admin/campaigns/{id}:
+    parameters:
+      - &a13
+        in: path
+        name: id
+        required: true
+        schema: *a11
+    put:
+      operationId: updateCampaignDraft
+      summary: Update a draft at a known revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                titleAr: *a1
+                bodyAr: *a2
+                titleEn: *a3
+                bodyEn: *a4
+                channel: *a5
+                planCode: *a6
+                accountAge: *a7
+                destination: *a8
+                revision: *a12
+              required:
+                - titleAr
+                - bodyAr
+                - titleEn
+                - bodyEn
+                - channel
+                - planCode
+                - accountAge
+                - destination
+                - revision
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: *a9
+        default: *a10
+  /admin/campaigns/{id}/preview:
+    parameters:
+      - *a13
+    post:
+      operationId: previewCampaignDraft
+      summary: Estimate matching accounts for one draft revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: *a12
+              required:
+                - revision
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  revision: *a12
+                  cutoff: *a14
+                  matchingAccounts:
+                    type: integer
+                    minimum: 0
+                  deliveryEstimateAvailable:
+                    const: false
+                required:
+                  - revision
+                  - cutoff
+                  - matchingAccounts
+                  - deliveryEstimateAvailable
+        default: *a10
 components:
   securitySchemes:
     cloudflareAccess:

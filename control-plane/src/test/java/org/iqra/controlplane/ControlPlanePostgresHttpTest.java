@@ -351,6 +351,51 @@ class ControlPlanePostgresHttpTest {
         assertEquals(1, paid.path("accounts").asInt());
     }
 
+    @Test
+    void previewsOnlyMatchingAccountsAndProtectsCampaignDrafts() throws Exception {
+        String older = "ecbe1982-6c92-4262-97b6-87d423140773";
+        String newer = "ecbe1982-6c92-4262-97b6-87d423140774";
+        assertEquals(200, send(create(34, older, "campaign-older", "older@example.com").put("plan", "subscriber")
+                        .put("createdAt", Instant.now().minus(java.time.Duration.ofDays(45)).toEpochMilli()),
+                create(35, newer, "campaign-newer", "newer@example.com").put("plan", "subscriber")).getStatusCode().value());
+        when(access.decode("campaign-owner")).thenReturn(Jwt.withTokenValue("campaign-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        when(access.decode("campaign-support")).thenReturn(Jwt.withTokenValue("campaign-support").header("alg", "RS256")
+                .claim("email", "support@example.com").build());
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Idempotency-Key", "campaign-fixture");
+        var input = json.createObjectNode().put("titleAr", "أهلا").put("bodyAr", "اقرأ اليوم")
+                .put("titleEn", "Hello").put("bodyEn", "Read today").put("planCode", "subscriber")
+                .put("accountAge", "at_least_30_days").put("destination", "library").put("channel", "both");
+        headers.set("Cf-Access-Jwt-Assertion", "campaign-support");
+        assertEquals(403, http.postForEntity("/admin/campaigns", new HttpEntity<>(input, headers), JsonNode.class)
+                .getStatusCode().value());
+        headers.set("Cf-Access-Jwt-Assertion", "campaign-owner");
+        input.put("titleAr", "ع".repeat(61));
+        assertEquals(422, http.postForEntity("/admin/campaigns", new HttpEntity<>(input, headers), JsonNode.class)
+                .getStatusCode().value());
+        input.put("titleAr", "أهلا");
+        var created = http.postForEntity("/admin/campaigns", new HttpEntity<>(input, headers), JsonNode.class);
+        assertEquals(201, created.getStatusCode().value());
+        assertEquals(body(created), body(http.postForEntity("/admin/campaigns", new HttpEntity<>(input, headers), JsonNode.class)));
+        String draft = "/admin/campaigns/" + body(created).path("id").asText();
+        var revision = json.createObjectNode().put("revision", 1);
+        var preview = body(http.postForEntity(draft + "/preview", new HttpEntity<>(revision, headers), JsonNode.class));
+        assertEquals(1, preview.path("matchingAccounts").asInt(-1));
+        assertEquals(false, preview.path("deliveryEstimateAvailable").booleanValue());
+        input.put("titleEn", "Revised").put("revision", 1);
+        var changed = http.exchange(draft, HttpMethod.PUT, new HttpEntity<>(input, headers), JsonNode.class);
+        assertEquals(200, changed.getStatusCode().value());
+        assertEquals(2, body(changed).path("revision").asInt());
+        assertEquals(409, http.postForEntity(draft + "/preview", new HttpEntity<>(revision, headers), JsonNode.class)
+                .getStatusCode().value());
+        assertEquals(200, send(event(36, "account.deleted", older, "campaign-older")
+                .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false),
+                event(37, "account.deleted", newer, "campaign-newer")
+                .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false)).getStatusCode().value());
+    }
+
     private static void migrate(String file, String schema, String history, boolean assumeRole) throws Exception {
         try (var connection = owner()) {
             if (assumeRole) {
