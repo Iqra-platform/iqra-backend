@@ -1,5 +1,6 @@
 import type { operations } from '@iqra/contracts/gateway-public';
 import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger/session-ledger';
+import { maxSupportBytes, supportAction, supportMethods, type supportClient } from './support';
 import type { AccessJwt } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
@@ -10,7 +11,7 @@ type SignInRequest = operations['signIn']['requestBody']['content']['application
 type RequestData = { origin: string | null; installId: string; appVersion: string };
 const refreshCookie = '__Host-iqra_rt';
 const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
-const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor'];
+const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor', 'idempotency-key'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
@@ -21,7 +22,7 @@ export function sessionMethod(path: string) {
 }
 
 class RequestFailure extends Error {
-  constructor(readonly code: 'bad_request' | 'csrf_failed' | 'session_revoked', readonly status: number) {
+  constructor(readonly code: 'bad_request' | 'csrf_failed' | 'session_revoked' | 'payload_too_large', readonly status: number) {
     super(code);
   }
 }
@@ -30,6 +31,7 @@ type Dependencies = {
   ledger: SessionLedger;
   jwt: AccessJwt;
   google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
+  support?: ReturnType<typeof supportClient>;
   webOrigins: ReadonlySet<string>;
 };
 
@@ -38,30 +40,32 @@ export class AuthHttp {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    const method = sessionMethod(path);
+    const standard = sessionMethod(path);
+    const methods = standard ? [standard] : this.deps.support ? supportMethods(path) : [];
+    const method = request.method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
     const origin = request.headers.get('Origin');
     if (origin && this.deps.webOrigins.has(origin)) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
-      headers.set('Access-Control-Expose-Headers', 'Iqra-Request-Id');
+      headers.set('Access-Control-Expose-Headers', 'Iqra-Request-Id, Retry-After');
     }
 
     try {
-      if (!method) return new Response(null, { status: 404, headers });
+      if (!methods.length) return new Response(null, { status: 404, headers });
       if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
       if (request.method === 'OPTIONS') {
         const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
-        if (!origin || request.headers.get('Access-Control-Request-Method') !== method
+        if (!origin || !methods.includes(request.headers.get('Access-Control-Request-Method') ?? '')
           || requestedHeaders.some(header => !allowHeaders.includes(header.trim().toLowerCase()))) throw forbidden();
-        headers.set('Access-Control-Allow-Methods', method);
+        headers.set('Access-Control-Allow-Methods', methods.join(', '));
         headers.set('Access-Control-Allow-Headers', allowHeaders.join(', '));
         headers.set('Access-Control-Max-Age', '600');
         return new Response(null, { status: 204, headers });
       }
-      if (request.method !== method) {
-        headers.set('Allow', method);
+      if (!methods.includes(method)) {
+        headers.set('Allow', methods.join(', '));
         return new Response(null, { status: 405, headers });
       }
 
@@ -73,6 +77,28 @@ export class AuthHttp {
       const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') ?? '');
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
+      const route = supportAction(path, method);
+      if (route && this.deps.support && this.deps.ledger.authorizeSupport) {
+        if (method === 'POST' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
+        const retryAt = await this.deps.ledger.authorizeSupport(
+          identity.rk, identity, method === 'POST' && (route.action === 'read-inbox' ? 'inbox' : 'ticket'),
+        );
+        if (retryAt !== null) {
+          headers.set('Retry-After', String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))));
+          return Response.json({ error: 'support_rate_limited', retryAt: new Date(retryAt).toISOString() }, { status: 429, headers });
+        }
+        const input = await readSupport(request, route);
+        const response = await this.deps.support(route.action, identity, input);
+        if (response.status === 204 && route.action === 'read-inbox') return new Response(null, { status: 204, headers });
+        if (![200, 201, 400, 404, 409, 413, 422, 429].includes(response.status)) {
+          return Response.json({ error: 'busy' }, { status: 503, headers });
+        }
+        headers.set('Content-Type', 'application/json');
+        const retryAfter = response.headers.get('Retry-After');
+        if (response.status === 429 && retryAfter && /^\d{1,6}$/.test(retryAfter)) headers.set('Retry-After', retryAfter);
+        return new Response(response.body, { status: response.status, headers });
+      }
+      if (route) return Response.json({ error: 'busy' }, { status: 503, headers });
       if (path === '/v1/me') {
         return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
       }
@@ -165,7 +191,7 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
+async function readJson(request: Request, maxBytes = 8192): Promise<Record<string, unknown>> {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' || !request.body) {
     throw badRequest();
   }
@@ -178,8 +204,9 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > 8192) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => undefined);
+        if (maxBytes === maxSupportBytes) throw new RequestFailure('payload_too_large', 413);
         throw badRequest();
       }
       json += decoder.decode(part.value, { stream: true });
@@ -187,11 +214,45 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     const value: unknown = JSON.parse(json + decoder.decode());
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest();
     return value as Record<string, unknown>;
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestFailure) throw error;
     throw badRequest();
   } finally {
     reader.releaseLock();
   }
+}
+
+async function readSupport(request: Request, route: NonNullable<ReturnType<typeof supportAction>>) {
+  if (route.action === 'detail') return { id: route.id };
+  if (route.action === 'list' || route.action === 'inbox') {
+    const params = new URL(request.url).searchParams;
+    const cursor = params.get('cursor');
+    const limit = params.get('limit');
+    const unread = params.get('unread');
+    const locale = params.get('locale');
+    const allowed = route.action === 'inbox' ? ['cursor', 'limit', 'unread', 'locale'] : ['cursor', 'limit'];
+    if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length > 1)
+      || (unread !== null && unread !== 'true' && unread !== 'false')
+      || (locale !== null && locale !== 'ar' && locale !== 'en')
+      || (cursor !== null && (!cursor || cursor.length > 128))
+      || (limit !== null && (!/^\d{1,2}$/.test(limit) || Number(limit) < 1 || Number(limit) > 50))) throw badRequest();
+    return {
+      ...(cursor && { cursor }), ...(limit && { limit: Number(limit) }),
+      ...(unread !== null && { unread: unread === 'true' }), ...(locale && { locale }),
+    };
+  }
+  if (route.action === 'read-inbox') {
+    const input = await readJson(request, maxSupportBytes);
+    if (Object.keys(input).length !== 1 || (!('ids' in input) && !('through' in input))) throw badRequest();
+    return input;
+  }
+  const key = request.headers.get('Idempotency-Key');
+  if (!key || !/^[A-Za-z0-9_-]{1,128}$/.test(key)) throw badRequest();
+  const input = await readJson(request, maxSupportBytes);
+  const allowed = route.action === 'create'
+    ? ['kind', 'subject', 'body', 'steps', 'diagnostics'] : ['revision', 'body'];
+  if (Object.keys(input).some(field => !allowed.includes(field))) throw badRequest();
+  return { ...input, key, ...(route.id && { id: route.id }) };
 }
 
 function requireCsrf(request: Request, origin: string | null) {

@@ -1,3 +1,4 @@
+import { supportMethods } from './support';
 import { sessionMethod } from './auth';
 import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
@@ -28,7 +29,7 @@ export default {
     if (path === controlPath) return updateControl(request, env);
     const admin = readerAdmin(request, path, env);
     if (admin) return admin;
-    if (!sessionMethod(path)) return new Response(null, { status: 404 });
+    if (!sessionMethod(path) && !supportMethods(path).length) return new Response(null, { status: 404 });
     try {
       if (!auth || lastAuthEnv !== env) {
         lastAuthEnv = env;

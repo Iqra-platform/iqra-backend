@@ -6,8 +6,9 @@ import { WebCrypto } from '../adapters/crypto/web-crypto';
 import { GoogleOAuth } from '../adapters/google/oauth';
 import { GoogleSignIn } from '../core/auth/google-sign-in';
 import { AuthHttp } from './auth';
+import { supportClient, type SupportEnv } from './support';
 
-export type AuthEnv = {
+export type AuthEnv = SupportEnv & {
   READER_LEDGER?: DurableObjectNamespace<ReaderLedger>;
   AUTH_ENABLED?: string;
   AUTH_GOOGLE_DIAGNOSTICS?: string;
@@ -59,7 +60,7 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     grantCrypto: new WebCrypto(new Map([[1, grantKey]])), grantKeyVersion: 1,
     redirectUris: { web, android: env.AUTH_ANDROID_REDIRECT_URIS ? list(env.AUTH_ANDROID_REDIRECT_URIS) : [] },
   });
-  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web) }, env.AUTH_GOOGLE_DIAGNOSTICS === 'true');
+  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web), support: supportClient(env) }, env.AUTH_GOOGLE_DIAGNOSTICS === 'true');
 }
 
 function list(value: string) {

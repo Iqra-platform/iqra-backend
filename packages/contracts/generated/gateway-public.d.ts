@@ -109,6 +109,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List notifications for the authenticated reader */
+        get: operations["listReaderNotifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/notifications/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark selected notifications read */
+        post: operations["markReaderNotificationsRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List this reader’s support requests */
+        get: operations["listSupportTickets"];
+        put?: never;
+        /** Create a support request */
+        post: operations["createSupportTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/tickets/{ticketId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get this reader’s support thread */
+        get: operations["getSupportTicket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/tickets/{ticketId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add details to a support request */
+        post: operations["replyToSupportTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/devices/{sid}": {
         parameters: {
             query?: never;
@@ -399,6 +485,81 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SupportNotification: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            body: string;
+            /** @constant */
+            source: "support";
+            target: {
+                /** @constant */
+                kind: "support";
+                /** Format: uuid */
+                ticketId: string;
+            };
+            /** Format: date-time */
+            readAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        SupportReceipt: {
+            /** Format: uuid */
+            id: string;
+            reference: number;
+            /** @enum {string} */
+            status: "new" | "in_review" | "needs_details" | "closed";
+            /** Format: date-time */
+            createdAt: string;
+            revision: number;
+        };
+        SupportTicket: components["schemas"]["SupportReceipt"] & {
+            /** @enum {string} */
+            kind: "idea" | "bug";
+            subject: string;
+            /** Format: date-time */
+            updatedAt: string;
+            steps?: string | null;
+            diagnostics?: components["schemas"]["SupportDiagnostics"] | null;
+            messages?: {
+                /** Format: uuid */
+                id: string;
+                /** @enum {string} */
+                authorKind: "reader" | "staff";
+                body: string;
+                /** Format: date-time */
+                createdAt: string;
+            }[];
+        };
+        SupportTicketPage: {
+            items: components["schemas"]["SupportTicket"][];
+            nextCursor: string | null;
+        };
+        SupportDiagnostics: {
+            appVersion: string;
+            /** @enum {string} */
+            deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+            /** @enum {string} */
+            platform: "android" | "web" | "unknown";
+            osVersion: string;
+        };
+        SupportNewTicket: {
+            /** @enum {string} */
+            kind: "idea" | "bug";
+            subject: string;
+            body: string;
+            steps?: string;
+            diagnostics?: components["schemas"]["SupportDiagnostics"];
+        };
+        SupportFollowUp: {
+            revision: number;
+            body: string;
+        };
+        SupportError: {
+            error: string;
+            /** Format: date-time */
+            retryAt?: string;
+        };
         Error: {
             /** @enum {string} */
             error: "bad_request" | "token_expired" | "session_revoked" | "reauth_required" | "scope_required" | "account_suspended" | "csrf_failed" | "feature_disabled" | "not_found" | "consent_required" | "conflict" | "shard_locked" | "reset_required" | "too_large" | "range_not_satisfiable" | "rate_limited" | "google_error" | "busy";
@@ -1417,6 +1578,500 @@ export interface operations {
             };
             401: components["responses"]["Error401Reader"];
             403: components["responses"]["Error403Reader"];
+        };
+    };
+    listReaderNotifications: {
+        parameters: {
+            query?: {
+                unread?: boolean;
+                locale?: "ar" | "en";
+                cursor?: string;
+                limit?: number;
+            };
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private notifications and mark-all cutoff */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["SupportNotification"][];
+                        unreadCount: number;
+                        nextCursor: string | null;
+                        cutoff: string;
+                    };
+                };
+            };
+            /** @description Invalid filter or cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid reader session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Notifications unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    markReaderNotificationsRead: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+                /** @description Required for browser requests. */
+                "X-Iqra-Csrf"?: "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    ids: string[];
+                } | {
+                    through: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Read state accepted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid reader session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Origin or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Read cutoff expired or belongs to a different account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Notifications unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listSupportTickets: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Support response for the authenticated reader */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportTicketPage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Origin or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Ticket unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Support service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+        };
+    };
+    createSupportTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+                "Idempotency-Key": string;
+                /** @description Required for browser requests. */
+                "X-Iqra-Csrf"?: "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupportNewTicket"];
+            };
+        };
+        responses: {
+            /** @description Support response for the authenticated reader */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportReceipt"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Origin or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Ticket unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Stale revision or conflicting idempotency key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Request exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Invalid ticket fields */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Try again after the retry time */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Support service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+        };
+    };
+    getSupportTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+            };
+            path: {
+                ticketId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Support response for the authenticated reader */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportTicket"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Origin or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Ticket unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Support service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+        };
+    };
+    replyToSupportTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+                "Idempotency-Key": string;
+                /** @description Required for browser requests. */
+                "X-Iqra-Csrf"?: "1";
+            };
+            path: {
+                ticketId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupportFollowUp"];
+            };
+        };
+        responses: {
+            /** @description Support response for the authenticated reader */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportReceipt"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Session unavailable */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Origin or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Ticket unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Stale revision or conflicting idempotency key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Request exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Invalid ticket fields */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Try again after the retry time */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
+            /** @description Support service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportError"];
+                };
+            };
         };
     };
     revokeDevice: {

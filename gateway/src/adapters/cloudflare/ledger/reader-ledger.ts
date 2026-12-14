@@ -199,6 +199,19 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: reply.data.session };
   }
 
+  authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox'): LedgerReply<number | null> {
+    const now = Date.now();
+    if (!this.authorized(reference, now)) return fail('session_revoked');
+    if (!mutation) return { ok: true, data: null };
+    const window = now - now % minuteMs;
+    const key = mutation === 'inbox' ? 'support-inbox-attempt-window' : 'support-attempt-window';
+    const stored = this.ctx.storage.kv.get<{ window: number; count: number }>(key);
+    const count = stored?.window === window ? stored.count : 0;
+    if (count >= 20) return { ok: true, data: window + minuteMs };
+    this.ctx.storage.kv.put(key, { window, count: count + 1 });
+    return { ok: true, data: null };
+  }
+
   async me(reference: SessionReference): Promise<LedgerReply<MeView>> {
     const settings = await this.settings();
     const now = Date.now();
