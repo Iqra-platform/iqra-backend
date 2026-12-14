@@ -28,7 +28,9 @@ export default {
     if (path === controlPath) return updateControl(request, env);
     const admin = readerAdmin(request, path, env);
     if (admin) return admin;
-    if (!sessionMethod(path)) return new Response(null, { status: 404 });
+    if (!sessionMethod(path) || (!env.READING_SYNC_POC_READER_KEY && path.startsWith('/v1/sync/'))) {
+      return new Response(null, { status: 404 });
+    }
     try {
       if (!auth || lastAuthEnv !== env) {
         lastAuthEnv = env;

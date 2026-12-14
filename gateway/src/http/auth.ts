@@ -1,6 +1,6 @@
 import type { operations } from '@iqra/contracts/gateway-public';
 import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger/session-ledger';
-import type { AccessJwt } from '../adapters/crypto/access-jwt';
+import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
 import { LedgerFailure } from '../core/types';
@@ -14,6 +14,7 @@ const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
+  ['/v1/sync/changes', 'GET'], ['/v1/sync/bootstrap', 'GET'],
 ]);
 
 export function sessionMethod(path: string) {
@@ -31,13 +32,18 @@ type Dependencies = {
   jwt: AccessJwt;
   google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
   webOrigins: ReadonlySet<string>;
+  reading?: (identity: SessionIdentity, input: {
+    kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
+  }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
 };
 
 export class AuthHttp {
   constructor(private readonly deps: Dependencies, private readonly googleDiagnostics = false) {}
 
   async fetch(request: Request): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const method = sessionMethod(path);
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
@@ -45,11 +51,12 @@ export class AuthHttp {
     if (origin && this.deps.webOrigins.has(origin)) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
-      headers.set('Access-Control-Expose-Headers', 'Iqra-Request-Id');
+      headers.set('Access-Control-Expose-Headers', reading
+        ? 'Iqra-Request-Id, Iqra-Config-Version, X-Iqra-Need-Sync, X-Iqra-Sync-Revision, Retry-After' : 'Iqra-Request-Id');
     }
 
     try {
-      if (!method) return new Response(null, { status: 404, headers });
+      if (!method || (reading && !this.deps.reading)) return new Response(null, { status: 404, headers });
       if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
       if (request.method === 'OPTIONS') {
         const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
@@ -73,6 +80,22 @@ export class AuthHttp {
       const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') ?? '');
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
+      if (reading) {
+        const kind = path.endsWith('/changes') ? 'pull' : 'snapshot';
+        const cursor = queryValue(url, kind === 'pull' ? 'after' : 'cursor');
+        const applied = request.headers.get('X-Iqra-Applied-Cursor') ?? undefined;
+        const requestedLimit = queryValue(url, 'limit');
+        if ((kind === 'pull' && !cursor) || (cursor !== undefined && (!cursor || cursor.length > 4096))
+          || (applied !== undefined && (!applied || applied.length > 4096))
+          || (requestedLimit !== undefined && (!/^[0-9]{1,3}$/.test(requestedLimit)
+            || Number(requestedLimit) < 1 || Number(requestedLimit) > 200))) throw badRequest();
+        const result = await this.deps.reading!(identity, { kind, cursor, applied,
+          limit: requestedLimit === undefined ? 50 : Number(requestedLimit), requestId });
+        headers.set('X-Iqra-Sync-Revision', String(result.head));
+        headers.set('X-Iqra-Need-Sync', String(result.needsSync));
+        headers.set('Iqra-Config-Version', result.configVersion);
+        return Response.json(result.body, { headers });
+      }
       if (path === '/v1/me') {
         return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
       }
@@ -99,7 +122,16 @@ export class AuthHttp {
       if (this.googleDiagnostics && path === '/v1/auth/google' && error instanceof GoogleOAuthFailure && error.diagnostic) {
         console.warn({ event: 'iqra_google_sign_in_failed', requestId, ...error.diagnostic });
       }
+      if (reading && error instanceof LedgerFailure) {
+        const detail = error.detail;
+        if (detail.code === 'rate_limited') {
+          headers.set('Retry-After', String(detail.retryAfterSec));
+          return Response.json({ error: detail.code, message: 'Reading sync rate limit exceeded',
+            limit: detail.limit, retryAfterSec: detail.retryAfterSec }, { status: 429, headers });
+        }
+      }
       const { status, code } = errorResponse(error);
+      if (reading) return Response.json({ error: code, message: code }, { status, headers });
       return Response.json({ error: code }, { status, headers });
     }
   }
@@ -154,6 +186,12 @@ export class AuthHttp {
     }
     return { accessToken, expiresIn, refreshToken: session.refreshToken };
   }
+}
+
+function queryValue(url: URL, name: string) {
+  const values = url.searchParams.getAll(name);
+  if (values.length > 1) throw badRequest();
+  return values[0];
 }
 
 function validHeader(value: string | null, max: number): string {
@@ -222,6 +260,8 @@ function errorResponse(error: unknown) {
       case 'bad_request': return { code, status: 400 };
       case 'consent_required': return { code, status: 409 };
       case 'not_found': return { code, status: 404 };
+      case 'reset_required': return { code, status: 410 };
+      case 'feature_disabled':
       case 'account_suspended': return { code, status: 403 };
       case 'session_revoked':
       case 'token_expired': return { code, status: 401 };

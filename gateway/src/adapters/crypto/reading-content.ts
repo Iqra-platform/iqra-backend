@@ -1,6 +1,7 @@
 import { base64url } from 'jose';
-import type { ReadingRecordCodec } from '../cloudflare/ledger/reading-journal';
-import type { ReadingRecord } from '../../core/types';
+import type { ReadingPullCursor, ReadingRecordCodec, ReadingSnapshotCursor } from '../cloudflare/ledger/reading-journal';
+import { LedgerFailure, type ReadingRecord } from '../../core/types';
+import { validCounter } from '../../core/usage';
 import { toHex } from './service-signature';
 import { WebCrypto } from './web-crypto';
 
@@ -56,6 +57,35 @@ export async function readingRecordCodec(secret: string, scope: Scope): Promise<
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, nonceLength), additionalData: authenticatedData(context) },
         contentKey, bytes.subarray(nonceLength));
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain)) as ReadingRecord;
+    },
+  };
+}
+
+type ReadingCursor = ReadingPullCursor | ReadingSnapshotCursor;
+
+export async function readingCursorCodec(secret: string, scope: Scope) {
+  const material = await deriveReadingKeys(secret, scope);
+  const cryptoPort = new WebCrypto(new Map([[1, await material.aes('iqra-reading-cursor-v1')]]));
+  return {
+    async encode(cursor: ReadingCursor) {
+      return base64url.encode(await cryptoPort.seal(encoder.encode(JSON.stringify(cursor)), 1));
+    },
+    async decode(token: string): Promise<ReadingCursor> {
+      try {
+        if (token.length > 4096 || !/^[A-Za-z0-9_-]+$/.test(token)) throw new Error('Invalid cursor');
+        const cipher = base64url.decode(token);
+        const plain = await cryptoPort.open(cipher, 1);
+        const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plain));
+        if (value.generation === scope.generation) {
+          if (value.kind === 'pull' && validCounter(value.after)
+            && (value.through === undefined || validCounter(value.through))) return value;
+          if (value.kind === 'snapshot' && validCounter(value.revision) && validCounter(value.expiresAt)
+            && typeof value.afterKey === 'string' && value.afterKey.length <= 2048) return value;
+        }
+      } catch {
+        // Expired, foreign and modified cursors all require a fresh snapshot.
+      }
+      throw new LedgerFailure({ code: 'reset_required' });
     },
   };
 }
