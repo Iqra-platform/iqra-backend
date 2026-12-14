@@ -1246,7 +1246,8 @@ paths:
                       type: boolean
                   limits:
                     type: object
-                    additionalProperties: false
+                    additionalProperties:
+                      $ref: '#/components/schemas/PlanLimitOverrides'
                     properties:
                       free:
                         type: object
@@ -1764,7 +1765,7 @@ paths:
       summary: Read the current bilingual plan catalog as an owner
       responses:
         '200':
-          description: Published catalog with read-only capability
+          description: Published catalog and current plan write capability
           content:
             application/json:
               schema:
@@ -1799,6 +1800,202 @@ paths:
                           type: boolean
         '403':
           $ref: '#/components/responses/Error403'
+        '503':
+          $ref: '#/components/responses/Error503'
+    post:
+      operationId: createPlanCatalogTier
+      summary: Create a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, code, nameAr, nameEn, templateCode]
+              properties:
+                revision: {type: integer, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+                code: {type: string, pattern: '^[a-z][a-z0-9_]{1,39}$'}
+                nameAr: {type: string, minLength: 1, maxLength: 40}
+                nameEn: {type: string, minLength: 1, maxLength: 40}
+                templateCode: {type: string}
+      responses:
+        '201':
+          description: Tier published and visible in the catalog
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+  /admin/plans/{code}:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema: {type: string, pattern: '^[a-z][a-z0-9_]{1,39}$'}
+    patch:
+      operationId: editPlanCatalogTier
+      summary: Edit a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required: [revision, reason, nameAr, nameEn]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  reason: {type: string, minLength: 1, maxLength: 2000}
+                  nameAr: {type: string, minLength: 1, maxLength: 40}
+                  nameEn: {type: string, minLength: 1, maxLength: 40}
+              - type: object
+                additionalProperties: false
+                required: [revision, reason, active]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  reason: {type: string, minLength: 1, maxLength: 2000}
+                  active: {type: boolean}
+      responses:
+        '204': {description: Catalog update acknowledged}
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+    delete:
+      operationId: archivePlanCatalogTier
+      summary: Archive a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, confirmed]
+              properties:
+                revision: {type: integer, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+                confirmed: {const: true}
+      responses:
+        '204': {description: Catalog update acknowledged}
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+  /admin/plans/{code}/limits:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema: {type: string, pattern: '^[a-z][a-z0-9_]{1,39}$'}
+    put:
+      operationId: limitsPlanCatalogTier
+      summary: Limits a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, limits]
+              properties:
+                revision: {type: integer, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+                limits: { $ref: '#/components/schemas/PlanLimitOverrides' }
+      responses:
+        '204': {description: Catalog update acknowledged}
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '503':
           $ref: '#/components/responses/Error503'
   /admin/campaigns:
@@ -2122,6 +2319,22 @@ components:
         cooldownSeconds: { type: integer, minimum: 10, maximum: 3600 }
         perHour: { type: integer, minimum: 1, maximum: 60 }
         perDay: { type: integer, minimum: 1, maximum: 200 }
+    PlanLimitOverrides:
+      type: object
+      additionalProperties:
+        anyOf:
+        - type: number
+          minimum: 0
+        - type: array
+          items:
+            type: integer
+            minimum: 0
+    PlanOperation:
+      type: object
+      additionalProperties: false
+      required: [operationId]
+      properties:
+        operationId: {type: string, format: uuid}
     Error:
       type: object
       additionalProperties: false

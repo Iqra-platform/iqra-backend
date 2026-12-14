@@ -27,6 +27,9 @@ import org.iqra.controlplane.gateway.GatewayClient;
 import org.iqra.controlplane.security.ServiceSignatures;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -51,6 +54,7 @@ import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @Testcontainers(disabledWithoutDocker = true)
 @ActiveProfiles("service")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -74,6 +78,7 @@ class ControlPlanePostgresHttpTest {
 
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry settings) {
+        settings.add("iqra.plans.writes-enabled", () -> true);
         settings.add("CP_HMAC_KEY_v1", () -> KEY);
         settings.add("IQRA_DB_JDBC_URL", postgres::getJdbcUrl);
         settings.add("IQRA_DB_USER", () -> LOGIN);
@@ -405,7 +410,7 @@ class ControlPlanePostgresHttpTest {
     }
 
     @Test
-    void exposesReadOnlyLocalizedPlansToOwners() throws Exception {
+    void exposesLocalizedPlansToOwners() throws Exception {
         String account = "ecbe1982-6c92-4262-97b6-87d423140772";
         assertEquals(200, send(create(33, account, "catalog-a", "catalog-reader@example.com")
                 .put("plan", "subscriber")).getStatusCode().value());
@@ -419,7 +424,7 @@ class ControlPlanePostgresHttpTest {
                 .getStatusCode().value());
         headers.set("Cf-Access-Jwt-Assertion", "catalog-owner");
         var catalog = body(http.exchange("/admin/plans", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
-        assertEquals(false, catalog.path("writable").booleanValue());
+        assertEquals(true, catalog.path("writable").booleanValue());
         assertEquals(2, catalog.path("plans").size());
         var free = catalog.path("plans").get(0);
         assertEquals("المجانية", free.path("nameAr").asText());
@@ -427,6 +432,97 @@ class ControlPlanePostgresHttpTest {
         var paid = catalog.path("plans").get(1);
         assertEquals("subscriber", paid.path("code").asText());
         assertEquals(1, paid.path("accounts").asInt());
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE)
+    void stagesIndependentPlanLimitsAndHidesUnconfirmedPlans() throws Exception {
+        http.getRestTemplate().setRequestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory());
+        when(access.decode("plan-owner")).thenReturn(Jwt.withTokenValue("plan-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var sent = new java.util.ArrayList<JsonNode>();
+        @SuppressWarnings("unchecked")
+        var ok = (java.net.http.HttpResponse<byte[]>) mock(java.net.http.HttpResponse.class);
+        when(ok.statusCode()).thenReturn(204);
+        when(gateway.send(eq("PUT"), eq("/internal/switches"), any(byte[].class))).thenAnswer(call -> {
+            byte[] bytes = call.getArgument(2);
+            sent.add(json.readTree(bytes));
+            if (sent.size() == 1) throw new java.io.IOException("fixture interrupted publication");
+            return ok;
+        });
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Cf-Access-Jwt-Assertion", "plan-owner");
+        var catalogPath = "/admin/plans";
+        long starting = body(http.exchange(catalogPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class))
+                .path("revision").asLong();
+        var first = json.createObjectNode().put("code", "plus_fixture").put("nameAr", "بلس اختبار")
+                .put("nameEn", "Plus fixture").put("templateCode", "subscriber").put("reason", "plan fixture")
+                .put("revision", starting);
+        headers.set("Idempotency-Key", "first-plan");
+        assertEquals(202, http.postForEntity(catalogPath, new HttpEntity<>(first, headers), JsonNode.class)
+                .getStatusCode().value());
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.plans WHERE code='plus_fixture'"));
+        assertEquals(201, http.postForEntity(catalogPath, new HttpEntity<>(first, headers), JsonNode.class)
+                .getStatusCode().value());
+        assertEquals(sent.get(0), sent.get(1));
+        assertEquals(true, sent.getFirst().path("planCatalog").asBoolean());
+        assertEquals(201, http.postForEntity(catalogPath, new HttpEntity<>(first, headers), JsonNode.class)
+                .getStatusCode().value());
+        first.put("nameEn", "Other fixture");
+        assertEquals(409, http.postForEntity(catalogPath, new HttpEntity<>(first, headers), JsonNode.class)
+                .getStatusCode().value());
+
+        var second = first.deepCopy().put("code", "premium_fixture").put("nameAr", "بريميوم اختبار")
+                .put("nameEn", "Premium fixture").put("revision", starting + 1);
+        headers.set("Idempotency-Key", "second-plan");
+        assertEquals(201, http.postForEntity(catalogPath, new HttpEntity<>(second, headers), JsonNode.class)
+                .getStatusCode().value());
+        var before = settings("plan-owner").path("limits");
+        var update = json.createObjectNode().put("reason", "plan fixture").put("revision", starting + 2);
+        update.putObject("limits").put("session.maxDevices", 9);
+        headers.set("Idempotency-Key", "change-limit");
+        assertEquals(204, http.exchange(catalogPath + "/plus_fixture/limits", HttpMethod.PUT,
+                new HttpEntity<>(update, headers), JsonNode.class).getStatusCode().value());
+        var after = settings("plan-owner").path("limits");
+        assertEquals(9, after.path("plus_fixture").path("session.maxDevices").asInt());
+        assertEquals(before.path("premium_fixture"), after.path("premium_fixture"));
+        assertEquals(before.path("free"), after.path("free"));
+        assertEquals(before.path("subscriber"), after.path("subscriber"));
+
+        var toggle = json.createObjectNode().put("reason", "plan fixture").put("revision", starting + 3)
+                .put("active", false);
+        headers.set("Idempotency-Key", "disable-plus");
+        assertEquals(204, http.exchange(catalogPath + "/plus_fixture", HttpMethod.PATCH,
+                new HttpEntity<>(toggle, headers), JsonNode.class).getStatusCode().value());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.plans WHERE code='plus_fixture' AND NOT active"));
+        assertEquals(9, settings("plan-owner").path("limits").path("plus_fixture").path("session.maxDevices").asInt());
+        toggle.put("active", true).put("revision", starting + 4);
+        headers.set("Idempotency-Key", "enable-plus");
+        assertEquals(204, http.exchange(catalogPath + "/plus_fixture", HttpMethod.PATCH,
+                new HttpEntity<>(toggle, headers), JsonNode.class).getStatusCode().value());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.plans WHERE code='plus_fixture' AND active"));
+
+        var archive = json.createObjectNode().put("reason", "plan fixture").put("confirmed", true)
+                .put("revision", starting + 5);
+        headers.set("Idempotency-Key", "archive-free");
+        assertEquals(409, http.exchange(catalogPath + "/free", HttpMethod.DELETE,
+                new HttpEntity<>(archive, headers), JsonNode.class).getStatusCode().value());
+        UUID reference = UUID.randomUUID();
+        db.update("INSERT INTO iqra.accounts(id, rk, plan_code) VALUES (?,?,?)", reference, "dynamic-plan-fixture", "plus_fixture");
+        headers.set("Idempotency-Key", "archive-referenced");
+        assertEquals(409, http.exchange(catalogPath + "/plus_fixture", HttpMethod.DELETE,
+                new HttpEntity<>(archive, headers), JsonNode.class).getStatusCode().value());
+        db.update("UPDATE iqra.accounts SET plan_code='free' WHERE id=?", reference);
+        headers.set("Idempotency-Key", "archive-plus");
+        assertEquals(204, http.exchange(catalogPath + "/plus_fixture", HttpMethod.DELETE,
+                new HttpEntity<>(archive, headers), JsonNode.class).getStatusCode().value());
+        archive.put("revision", starting + 6);
+        headers.set("Idempotency-Key", "archive-premium");
+        assertEquals(204, http.exchange(catalogPath + "/premium_fixture", HttpMethod.DELETE,
+                new HttpEntity<>(archive, headers), JsonNode.class).getStatusCode().value());
+        assertEquals(2, scalar("SELECT count(*) FROM iqra.plans WHERE archived_at IS NOT NULL"));
+        assertEquals(false, settings("plan-owner").path("limits").has("plus_fixture"));
     }
 
     @Test

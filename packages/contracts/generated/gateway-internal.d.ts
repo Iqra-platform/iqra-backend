@@ -559,6 +559,11 @@ export interface operations {
                 "application/json": {
                     /** @description Required once a revisioned Control Plane has published settings. */
                     controlRevision?: number;
+                    /**
+                     * @description A revisioned authoritative set of dynamic tiers. Every dynamic tier needs a complete numeric and list policy. Legacy tiers retain their sparse overrides.
+                     * @constant
+                     */
+                    planCatalog?: true;
                     switches?: {
                         [key: string]: boolean;
                     };
@@ -568,6 +573,10 @@ export interface operations {
                         };
                         subscriber?: {
                             [key: string]: number | boolean | number[];
+                        };
+                    } & {
+                        [key: string]: {
+                            [key: string]: number | number[];
                         };
                     };
                     reason: string;

@@ -67,6 +67,43 @@ final class ControlPatch {
         return next;
     }
 
+    boolean isPlanLimit(String key) {
+        var definition = catalog.get(key);
+        return definition != null && !"boolean".equals(definition.path("type").asText());
+    }
+
+    ObjectNode defaultPlanLimits(String code) {
+        var result = json.createObjectNode();
+        catalog.properties().forEach(entry -> {
+            if (isPlanLimit(entry.getKey())) {
+                result.set(entry.getKey(), entry.getValue().path("defaults").get(code).deepCopy());
+            }
+        });
+        return result;
+    }
+
+    void validatePlanLimits(ObjectNode values) {
+        if (values.isEmpty()) throw new InvalidPatch();
+        values.properties().forEach(entry -> {
+            if (!isPlanLimit(entry.getKey()) || !valid(catalog.get(entry.getKey()), entry.getValue()))
+                throw new InvalidPatch();
+            if (entry.getValue().isArray()) {
+                int previous = 0;
+                if (entry.getValue().isEmpty()) throw new InvalidPatch();
+                for (var value : entry.getValue()) {
+                    if (value.intValue() <= previous) throw new InvalidPatch();
+                    previous = value.intValue();
+                }
+            }
+        });
+    }
+
+    void validatePlanOrdering(ObjectNode values) {
+        if (values.path("governor.deferAt").asDouble() > values.path("governor.essentialAt").asDouble()) {
+            throw new InvalidPatch();
+        }
+    }
+
     private ObjectNode object(JsonNode parent, String name) {
         if (!parent.has(name)) return json.createObjectNode();
         if (parent.get(name) instanceof ObjectNode object) return object;

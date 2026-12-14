@@ -38,3 +38,6 @@ databaseChangeLog:
   - include:
       file: 011-campaign-delivery.sql
       relativeToChangelogFile: true
+  - include:
+      file: 012-plan-catalog-publication.sql
+      relativeToChangelogFile: true

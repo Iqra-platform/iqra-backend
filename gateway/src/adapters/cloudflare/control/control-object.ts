@@ -35,9 +35,13 @@ export class Control extends DurableObject<unknown> {
       const duplicate = sql.exec('SELECT id FROM applied_control_update WHERE id = ?', delivery.id).toArray()[0];
       if (duplicate) return true;
       const current = this.read();
+      if (current.planCatalog && !patch.planCatalog) return false;
+      const planLimits = patch.planCatalog ? patch.limits ?? {} : current.limits;
       kv.put('settings', {
+        ...(patch.planCatalog && { planCatalog: true }),
         switches: { ...current.switches, ...patch.switches },
         limits: {
+          ...planLimits,
           free: { ...current.limits.free, ...patch.limits?.free },
           subscriber: { ...current.limits.subscriber, ...patch.limits?.subscriber },
         },

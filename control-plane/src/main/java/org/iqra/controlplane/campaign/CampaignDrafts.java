@@ -104,7 +104,19 @@ class CampaignDrafts {
 
     private void checkPlan(String code) {
         if (code == null) return;
-        if (!Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT FROM iqra.plans WHERE code = ?)",
+        // Lock before taking another statement snapshot. A staged archive blocks new references.
+        db.query("SELECT code FROM iqra.plans WHERE code = ? FOR SHARE",
+                (row, index) -> row.getString(1), code);
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS(
+                  SELECT 1 FROM iqra.plans WHERE code = ? AND archived_at IS NULL
+                    AND NOT EXISTS (
+                      SELECT 1 FROM iqra.admin_control_settings WHERE id
+                        AND pending #>> '{planMutation,action}' = 'archive'
+                        AND pending #>> '{planMutation,code}' = iqra.plans.code
+                    )
+                )
+                """,
                 Boolean.class, code))) throw new CampaignInput.Invalid();
     }
 

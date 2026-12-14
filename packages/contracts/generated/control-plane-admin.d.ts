@@ -364,6 +364,46 @@ export interface paths {
         /** Read the current bilingual plan catalog as an owner */
         get: operations["listPlanCatalog"];
         put?: never;
+        /** Create a catalog tier as the owner */
+        post: operations["createPlanCatalogTier"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/plans/{code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Archive a catalog tier as the owner */
+        delete: operations["archivePlanCatalogTier"];
+        options?: never;
+        head?: never;
+        /** Edit a catalog tier as the owner */
+        patch: operations["editPlanCatalogTier"];
+        trace?: never;
+    };
+    "/admin/plans/{code}/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Limits a catalog tier as the owner */
+        put: operations["limitsPlanCatalogTier"];
         post?: never;
         delete?: never;
         options?: never;
@@ -458,6 +498,13 @@ export interface components {
             cooldownSeconds: number;
             perHour: number;
             perDay: number;
+        };
+        PlanLimitOverrides: {
+            [key: string]: number | number[];
+        };
+        PlanOperation: {
+            /** Format: uuid */
+            operationId: string;
         };
         Error: {
             /** @enum {string} */
@@ -1178,6 +1225,8 @@ export interface operations {
                             subscriber: {
                                 [key: string]: number | boolean | number[];
                             };
+                        } & {
+                            [key: string]: components["schemas"]["PlanLimitOverrides"];
                         };
                     };
                 };
@@ -1581,7 +1630,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Published catalog with read-only capability */
+            /** @description Published catalog and current plan write capability */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1603,6 +1652,227 @@ export interface operations {
                 };
             };
             403: components["responses"]["Error403"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    createPlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    code: string;
+                    nameAr: string;
+                    nameEn: string;
+                    templateCode: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Tier published and visible in the catalog */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    archivePlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    /** @constant */
+                    confirmed: true;
+                };
+            };
+        };
+        responses: {
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Catalog update acknowledged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    editPlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    nameAr: string;
+                    nameEn: string;
+                } | {
+                    revision: number;
+                    reason: string;
+                    active: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Catalog update acknowledged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    limitsPlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    limits: components["schemas"]["PlanLimitOverrides"];
+                };
+            };
+        };
+        responses: {
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Catalog update acknowledged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             503: components["responses"]["Error503"];
         };
     };

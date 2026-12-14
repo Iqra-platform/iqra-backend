@@ -1,3 +1,4 @@
+import { limits } from '@iqra/contracts/limits';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { base64url } from 'jose';
@@ -220,4 +221,37 @@ it('reopens a version-one SQLite Ledger and retains its existing session and acc
   expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { account: profile, devices: [{ sid: caller.sid }] } });
   await evictDurableObject(ledger);
   expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { account: profile } });
+});
+
+it('publishes complete dynamic tier policies without changing existing plan limits', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  try {
+    const control = env.CONTROL.getByName('dynamic-plan-fixture');
+    const config = { CONTROL: { getByName: () => control }, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+    const publish = async (value: object) => worker.fetch(await signed(JSON.stringify({ reason: 'fixture', ...value })), config);
+    await publish({ controlRevision: 1, limits: { free: { 'session.maxDevices': 4 } } });
+    const defaults = Object.fromEntries(Object.entries(limits)
+      .filter(([, definition]) => definition.type !== 'boolean')
+      .map(([key, definition]) => [key, definition.defaults.subscriber]));
+    expect((await publish({ controlRevision: 2, limits: { plus: defaults } })).status).toBe(400);
+    expect((await publish({ controlRevision: 2, planCatalog: true, limits: { plus: { 'session.maxDevices': 9 } } })).status).toBe(400);
+    expect((await publish({ controlRevision: 2, planCatalog: true, limits: { constructor: defaults } })).status).toBe(400);
+    const second = {
+      controlRevision: 2, planCatalog: true, limits: { plus: { ...defaults, 'session.maxDevices': 9 }, premium: defaults },
+    };
+    expect((await publish(second)).status).toBe(204);
+    await evictDurableObject(control);
+    expect((await publish(second)).status).toBe(204);
+    expect((await control.read()).limits).toMatchObject({
+      free: { 'session.maxDevices': 4 }, plus: { 'session.maxDevices': 9 }, premium: defaults,
+    });
+    expect((await publish({ ...second, limits: { plus: defaults } })).status).toBe(409);
+    expect((await publish({ controlRevision: 3, limits: { free: { 'session.maxDevices': 6 } } })).status).toBe(409);
+    expect((await publish({ controlRevision: 3, planCatalog: true, limits: { premium: defaults } })).status).toBe(204);
+    expect((await control.read()).limits).toEqual({
+      free: { 'session.maxDevices': 4 }, subscriber: {}, premium: defaults,
+    });
+  } finally {
+    clock.mockRestore();
+  }
 });
