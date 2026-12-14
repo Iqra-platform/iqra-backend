@@ -50,3 +50,5 @@ The [E2.6 handoff](docs/work-in-progress/28-e2-6-account-deletion/README.md) cov
 The [E6.1 handoff](docs/work-in-progress/40-e6-1-service-signatures/README.md) records the Java service-signature primitive and pending HTTP security integration.
 
 The [Control Plane Dev runbook](docs/control-plane-dev.md) describes container checks, JDBC roles, IAM and the first deployment approval. The [E6.1 handoff](docs/work-in-progress/40-e6-1-service-signatures/README.md) indexes the HTTP security tests.
+
+The [E6.2 ingest handoff](docs/work-in-progress/48-e6-2-ingest/README.md) covers the signed event API, versioned schemas, PostgreSQL projections, and partial-batch verification.
