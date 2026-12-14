@@ -33,13 +33,15 @@ class SupportController {
     private final SupportTickets tickets;
     private final StaffSupport staff;
     private final SupportInbox inbox;
+    private final SupportPolicy policy;
 
-    SupportController(ObjectMapper json, SupportTickets tickets, StaffSupport staff, SupportInbox inbox) {
+    SupportController(ObjectMapper json, SupportTickets tickets, StaffSupport staff, SupportInbox inbox, SupportPolicy policy) {
         this.reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
         this.tickets = tickets;
         this.staff = staff;
         this.inbox = inbox;
+        this.policy = policy;
     }
 
     @PostMapping(path = "/internal/support/{action}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -74,6 +76,42 @@ class SupportController {
             }
             default -> throw new SupportException(404, "not_found");
         };
+    }
+
+    @GetMapping("/admin/support/policy")
+    ResponseEntity<?> supportPolicy(HttpServletRequest request) {
+        owner(request);
+        return ok(policy.current());
+    }
+
+    @PutMapping(path = "/admin/support/policy", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> updateSupportPolicy(HttpServletRequest request) throws IOException {
+        String actor = owner(request);
+        var input = body(request);
+        fields(input, "revision", "reason", "cooldownSeconds", "perHour", "perDay");
+        var revision = input.path("revision");
+        if (!revision.isIntegralNumber() || !revision.canConvertToLong()
+                || revision.asLong() < 0 || revision.asLong() > 9_007_199_254_740_991L) throw invalid();
+        String reason = plain(input, "reason", 500, false, true);
+        SupportTickets.Limits limits;
+        try {
+            limits = new SupportTickets.Limits(requiredInteger(input, "cooldownSeconds"),
+                    requiredInteger(input, "perHour"), requiredInteger(input, "perDay"));
+        } catch (IllegalArgumentException error) {
+            throw invalid();
+        }
+        return ok(policy.replace(actor, reason, revision.asLong(), limits));
+    }
+
+    private static String owner(HttpServletRequest request) {
+        if (!"owner".equals(request.getAttribute("iqra.admin.role"))) throw new SupportException(403, "forbidden");
+        return (String) request.getAttribute("iqra.admin.email");
+    }
+
+    private static int requiredInteger(ObjectNode input, String field) {
+        var value = input.path(field);
+        if (!value.isIntegralNumber() || !value.canConvertToInt()) throw invalid();
+        return value.asInt();
     }
 
     @GetMapping("/admin/tickets")

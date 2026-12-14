@@ -1444,6 +1444,60 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+  /admin/support/policy:
+    get:
+      operationId: getSupportPolicy
+      summary: Read the effective global support submission limits as owner
+      responses:
+        '200':
+          description: Effective limits and revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportRatePolicy'
+        '401':
+          description: Admin authentication required
+        '403':
+          description: Owner role required
+        '503':
+          description: Support policy store unavailable
+    put:
+      operationId: replaceSupportPolicy
+      summary: Replace global support submission limits as owner
+      description: Requires the current revision. Per-hour quota must be no greater than per-day quota. An update and its audit entry commit together.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, cooldownSeconds, perHour, perDay]
+              properties:
+                revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+                cooldownSeconds: { type: integer, minimum: 10, maximum: 3600 }
+                perHour: { type: integer, minimum: 1, maximum: 60 }
+                perDay: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          description: Effective limits and revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportRatePolicy'
+        '401':
+          description: Admin authentication required
+        '403':
+          description: Owner role required
+        '409':
+          description: Stale support policy revision
+        '413':
+          description: Request exceeds the size limit
+        '422':
+          description: Invalid limits or reason
+        '503':
+          description: Support policy store unavailable
   /admin/tickets:
     get:
       operationId: listSupportTickets
@@ -2006,6 +2060,14 @@ components:
       description: Cloudflare Access assertion. The control plane also authorizes
         the admin role.
   schemas:
+    SupportRatePolicy:
+      type: object
+      required: [revision, cooldownSeconds, perHour, perDay]
+      properties:
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        cooldownSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        perHour: { type: integer, minimum: 1, maximum: 60 }
+        perDay: { type: integer, minimum: 1, maximum: 200 }
     Error:
       type: object
       additionalProperties: false

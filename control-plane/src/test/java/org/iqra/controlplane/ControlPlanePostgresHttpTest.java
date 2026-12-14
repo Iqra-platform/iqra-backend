@@ -314,6 +314,55 @@ class ControlPlanePostgresHttpTest {
         assertEquals(0, scalar("SELECT count(*) FROM iqra.support_receipts WHERE account_id=?", UUID.fromString(a)));
     }
 
+    @Test
+    void ownerCanChangeSupportQuotaWithRevisionAndAudit() throws Exception {
+        String path = "/admin/support/policy";
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Cf-Access-Jwt-Assertion", "support-fixture");
+        when(access.decode("support-fixture")).thenReturn(Jwt.withTokenValue("support-fixture").header("alg", "RS256")
+                .claim("email", "support@example.com").build());
+        when(access.decode("owner-fixture")).thenReturn(Jwt.withTokenValue("owner-fixture").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        assertEquals(403, http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)
+                .getStatusCode().value());
+        var invalid = json.createObjectNode().put("revision", 0).put("reason", "Policy test")
+                .put("cooldownSeconds", 3600).put("perHour", 6).put("perDay", 5);
+        assertEquals(403, http.exchange(path, HttpMethod.PUT, new HttpEntity<>(invalid, headers), JsonNode.class)
+                .getStatusCode().value());
+        headers.set("Cf-Access-Jwt-Assertion", "owner-fixture");
+        var initial = body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(0, initial.path("revision").asLong());
+        assertEquals(60, initial.path("cooldownSeconds").asInt());
+        assertEquals(422, http.exchange(path, HttpMethod.PUT, new HttpEntity<>(invalid, headers), JsonNode.class)
+                .getStatusCode().value());
+
+        var edit = invalid.deepCopy().put("perHour", 3);
+        var changed = http.exchange(path, HttpMethod.PUT, new HttpEntity<>(edit, headers), JsonNode.class);
+        assertEquals(200, changed.getStatusCode().value());
+        assertEquals(1, body(changed).path("revision").asLong());
+        assertEquals(409, http.exchange(path, HttpMethod.PUT, new HttpEntity<>(edit, headers), JsonNode.class)
+                .getStatusCode().value());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='support_policy.updated'"));
+
+        try {
+            String account = "ecbe1982-6c92-4262-97b6-87d423140779";
+            String rk = "support-policy-a";
+            assertEquals(200, send(create(39, account, rk, "policy-reader@example.com")).getStatusCode().value());
+            var input = json.createObjectNode().put("key", "policy-1").put("kind", "idea")
+                    .put("subject", "Policy test").put("body", "Synthetic test");
+            assertEquals(201, support("create", account, rk, input).getStatusCode().value());
+            var limited = support("create", account, rk, input.put("key", "policy-2"));
+            assertEquals(429, limited.getStatusCode().value());
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    Integer.parseInt(limited.getHeaders().getFirst("Retry-After")) > 3500);
+        } finally {
+            edit.put("revision", 1).put("cooldownSeconds", 60);
+            assertEquals(200, http.exchange(path, HttpMethod.PUT, new HttpEntity<>(edit, headers), JsonNode.class)
+                    .getStatusCode().value());
+        }
+    }
+
     private ResponseEntity<JsonNode> support(String action, String account, String rk, JsonNode input) throws Exception {
         String path = "/internal/support/" + action;
         var envelope = json.createObjectNode().put("accountId", account).put("rk", rk);

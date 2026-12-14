@@ -14,8 +14,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -27,21 +25,13 @@ class SupportTickets {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final Clock clock;
-    private final Limits limits;
+    private final SupportPolicy policy;
 
-    @Autowired
-    SupportTickets(JdbcTemplate db, ObjectMapper json,
-                   @Value("${iqra.support.cooldown-seconds:60}") int cooling,
-                   @Value("${iqra.support.per-hour:3}") int hour,
-                   @Value("${iqra.support.per-day:5}") int day) {
-        this(db, json, Clock.systemUTC(), new Limits(cooling, hour, day));
-    }
-
-    SupportTickets(JdbcTemplate db, ObjectMapper json, Clock clock, Limits limits) {
+    SupportTickets(JdbcTemplate db, ObjectMapper json, SupportPolicy policy) {
         this.db = db;
         this.json = json;
-        this.clock = clock;
-        this.limits = limits;
+        this.clock = Clock.systemUTC();
+        this.policy = policy;
     }
 
     record Limits(int cooling, int hour, int day) {
@@ -187,6 +177,7 @@ class SupportTickets {
     }
 
     private void enforceQuota(UUID account, Instant now) {
+        Limits limits = policy.forAcceptedWrite();
         var accepted = db.query("""
                 SELECT accepted_at FROM iqra.support_receipts WHERE account_id = ? AND accepted_at > ?
                 ORDER BY accepted_at DESC LIMIT ?
