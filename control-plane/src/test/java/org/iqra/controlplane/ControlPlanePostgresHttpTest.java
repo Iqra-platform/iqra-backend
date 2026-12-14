@@ -214,7 +214,7 @@ class ControlPlanePostgresHttpTest {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "IQRA_TEST_CONTAINER_IMAGE", matches = ".+")
-    void bootsPackagedDevCandidateWithinItsRuntimeLimits() {
+    void bootsPackagedDevCandidateWithinItsRuntimeLimits() throws Exception {
         try (var candidate = new GenericContainer<>(DockerImageName.parse(System.getenv("IQRA_TEST_CONTAINER_IMAGE")))
                 .withNetwork(postgres.getNetwork()).withExposedPorts(9091)
                 .withEnv("PORT", "9091").withEnv("SPRING_PROFILES_ACTIVE", "service")
@@ -237,9 +237,37 @@ class ControlPlanePostgresHttpTest {
             headers.set("Iqra-Signature", signatures.sign("v1", "POST", INGEST, bytes, Instant.now()));
             assertEquals(400, client.postForEntity(origin + INGEST, new HttpEntity<>(bytes, headers), JsonNode.class)
                     .getStatusCode().value());
+            String accountId = "ecbe1982-6c92-4262-97b6-87d4231407a0";
+            var fixture = json.createObjectNode();
+            fixture.putArray("messages").add(create(91, accountId, "packaged-reader", "synthetic@example.test"));
+            var firstDelivery = body(packagedPost(client, origin, INGEST, fixture));
+            assertEquals(1, firstDelivery.path("accepted").asInt());
+            assertEquals(1, body(packagedPost(client, origin, INGEST, fixture)).path("duplicates").asInt());
+
+            var support = json.createObjectNode().put("accountId", accountId).put("rk", "packaged-reader");
+            support.putObject("input").put("key", "packaged-ticket").put("kind", "idea")
+                    .put("subject", "اقتراح تجريبي").put("body", "Synthetic content");
+            String path = "/internal/support/create";
+            var unsigned = new HttpHeaders();
+            unsigned.setContentType(MediaType.APPLICATION_JSON);
+            assertEquals(401, client.postForEntity(origin + path,
+                    new HttpEntity<>(json.writeValueAsBytes(support), unsigned), JsonNode.class).getStatusCode().value());
+            var ticket = packagedPost(client, origin, path, support);
+            assertEquals(201, ticket.getStatusCode().value());
+            assertEquals(body(ticket), body(packagedPost(client, origin, path, support)));
         }
     }
 
+
+    private ResponseEntity<JsonNode> packagedPost(TestRestTemplate client, String origin, String path, JsonNode data)
+            throws Exception {
+        byte[] bytes = json.writeValueAsBytes(data);
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Iqra-Key-Id", "v1");
+        headers.set("Iqra-Signature", signatures.sign("v1", "POST", path, bytes, Instant.now()));
+        return client.postForEntity(origin + path, new HttpEntity<>(bytes, headers), JsonNode.class);
+    }
 
     @Test
     void supportUsesAccountQuotaAndPersistsPrivateReplyAndDeletion() throws Exception {
