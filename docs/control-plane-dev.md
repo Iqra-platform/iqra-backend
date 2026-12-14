@@ -2,7 +2,7 @@
 
 ## Prepare a candidate
 
-Run `./gradlew test` and build the image with Docker from `control-plane/`. The image accepts Cloud Run's `PORT` and runs as a non-root user. For a local listener smoke test, publish an arbitrary port bound to loopback and check these requests:
+Run `./gradlew test` in `control-plane/`. Build from the repository root with `docker build -f control-plane/Dockerfile -t iqra-control-plane:local .` so the image includes the shared event schemas. The image accepts Cloud Run's `PORT` and runs as a non-root user. For a local listener smoke test, publish an arbitrary port bound to loopback and check these requests:
 
 | Request | Expected |
 | --- | --- |
