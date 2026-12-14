@@ -1704,6 +1704,49 @@ paths:
             minLength: 1
             maxLength: 128
             pattern: ^[A-Za-z0-9_-]+$
+  /admin/plans:
+    get:
+      operationId: listPlanCatalog
+      summary: Read the current bilingual plan catalog as an owner
+      responses:
+        '200':
+          description: Published catalog with read-only capability
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision, writable, plans]
+                properties:
+                  revision:
+                    type: integer
+                    minimum: 0
+                  writable:
+                    const: false
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [code, nameAr, nameEn, active, accounts, archiveBlocked]
+                      properties:
+                        code:
+                          type: string
+                        nameAr:
+                          type: string
+                        nameEn:
+                          type: string
+                        active:
+                          type: boolean
+                        accounts:
+                          type: integer
+                          minimum: 0
+                        archiveBlocked:
+                          type: boolean
+        '403':
+          $ref: '#/components/responses/Error403'
+        '503':
+          $ref: '#/components/responses/Error503'
 components:
   securitySchemes:
     cloudflareAccess:

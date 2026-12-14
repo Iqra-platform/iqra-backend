@@ -326,6 +326,31 @@ class ControlPlanePostgresHttpTest {
         return http.postForEntity(path, new HttpEntity<>(bytes, headers), JsonNode.class);
     }
 
+    @Test
+    void exposesReadOnlyLocalizedPlansToOwners() throws Exception {
+        String account = "ecbe1982-6c92-4262-97b6-87d423140772";
+        assertEquals(200, send(create(33, account, "catalog-a", "catalog-reader@example.com")
+                .put("plan", "subscriber")).getStatusCode().value());
+        when(access.decode("catalog-owner")).thenReturn(Jwt.withTokenValue("catalog-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        when(access.decode("catalog-support")).thenReturn(Jwt.withTokenValue("catalog-support").header("alg", "RS256")
+                .claim("email", "support@example.com").build());
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", "catalog-support");
+        assertEquals(403, http.exchange("/admin/plans", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)
+                .getStatusCode().value());
+        headers.set("Cf-Access-Jwt-Assertion", "catalog-owner");
+        var catalog = body(http.exchange("/admin/plans", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(false, catalog.path("writable").booleanValue());
+        assertEquals(2, catalog.path("plans").size());
+        var free = catalog.path("plans").get(0);
+        assertEquals("المجانية", free.path("nameAr").asText());
+        assertEquals(true, free.path("archiveBlocked").booleanValue());
+        var paid = catalog.path("plans").get(1);
+        assertEquals("subscriber", paid.path("code").asText());
+        assertEquals(1, paid.path("accounts").asInt());
+    }
+
     private static void migrate(String file, String schema, String history, boolean assumeRole) throws Exception {
         try (var connection = owner()) {
             if (assumeRole) {
