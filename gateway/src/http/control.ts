@@ -7,7 +7,7 @@ const maxBodyBytes = 32_768;
 const maxSkewSeconds = 300;
 
 export type ControlEnv = {
-  CONTROL?: DurableObjectNamespace<Control>;
+  CONTROL?: Pick<DurableObjectNamespace<Control>, 'getByName'>;
   CP_HMAC_KEY_v1?: string;
 };
 

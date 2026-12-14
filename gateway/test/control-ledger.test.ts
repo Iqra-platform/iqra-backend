@@ -109,7 +109,7 @@ it('keeps the confirmed Admin backup settings when an older signed publish arriv
   const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
   try {
     const control = env.CONTROL.getByName('managed-settings-fixture');
-    const namespace = { getByName: () => control } as typeof env.CONTROL;
+    const namespace = { getByName: () => control };
     const config = { CONTROL: namespace, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
     const first = { controlRevision: 1, limits: { free: { 'readingSync.checkpointIntervalDays': 3 } }, reason: 'fixture' };
     const next = { controlRevision: 2, limits: { free: {
