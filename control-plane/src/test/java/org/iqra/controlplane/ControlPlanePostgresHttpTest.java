@@ -240,6 +240,92 @@ class ControlPlanePostgresHttpTest {
         }
     }
 
+
+    @Test
+    void supportUsesAccountQuotaAndPersistsPrivateReplyAndDeletion() throws Exception {
+        String a = "ecbe1982-6c92-4262-97b6-87d423140770";
+        String b = "ecbe1982-6c92-4262-97b6-87d423140771";
+        assertEquals(200, send(create(30, a, "support-a", "one@example.com"),
+                create(31, b, "support-b", "two@example.com")).getStatusCode().value());
+        var input = json.createObjectNode().put("key", "fixture-1").put("kind", "idea")
+                .put("subject", "ع".repeat(81)).put("body", "private support text");
+        assertEquals(422, support("create", a, "support-a", input).getStatusCode().value());
+        input.put("subject", "ع".repeat(80));
+        var first = support("create", a, "support-a", input);
+        assertEquals(201, first.getStatusCode().value());
+        var created = body(first);
+        assertEquals(created, body(support("create", a, "support-a", input)));
+        input.put("body", "other text");
+        assertEquals(409, support("create", a, "support-a", input).getStatusCode().value());
+        input.put("key", "fixture-2");
+        var denied = support("create", a, "support-a", input);
+        assertEquals(429, denied.getStatusCode().value());
+        assertNotNull(denied.getHeaders().getFirst("Retry-After"));
+        assertNotNull(Instant.parse(body(denied).path("retryAt").asText()));
+        var ticketId = created.path("id").asText();
+        var query = json.createObjectNode().put("id", ticketId);
+        assertEquals(404, support("detail", b, "support-b", query).getStatusCode().value());
+        assertEquals(201, support("create", b, "support-b", input).getStatusCode().value());
+
+        var jwt = Jwt.withTokenValue("support-fixture").header("alg", "RS256")
+                .claim("email", "support@example.com").build();
+        when(access.decode("support-fixture")).thenReturn(jwt);
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Cf-Access-Jwt-Assertion", "support-fixture");
+        headers.set("Idempotency-Key", "staff-fixture");
+        var update = json.createObjectNode().put("revision", 1).put("status", "needs_details")
+                .put("body", "Can you send more details?");
+        String updatePath = "/admin/tickets/" + ticketId + "/updates";
+        var response = http.postForEntity(updatePath, new HttpEntity<>(update, headers), JsonNode.class);
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals(body(response), body(http.postForEntity(updatePath, new HttpEntity<>(update, headers), JsonNode.class)));
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.support_updates WHERE ticket_id=?", UUID.fromString(ticketId)));
+        var own = body(support("detail", a, "support-a", query));
+        assertEquals("needs_details", own.path("status").asText());
+        assertEquals(2, own.path("messages").size());
+
+        var notificationInput = json.createObjectNode().put("locale", "ar");
+        var notificationFeed = body(support("inbox", a, "support-a", notificationInput));
+        assertEquals(1, notificationFeed.path("unreadCount").asInt());
+        var notification = notificationFeed.path("items").get(0);
+        assertEquals("support", notification.path("source").asText());
+        assertEquals(ticketId, notification.path("target").path("ticketId").asText());
+        assertEquals(0, body(support("inbox", b, "support-b", notificationInput)).path("unreadCount").asInt());
+        var readThrough = json.createObjectNode().put("through", notificationFeed.path("cutoff").asText());
+        assertEquals(409, support("read-inbox", b, "support-b", readThrough).getStatusCode().value());
+
+        headers.set("Idempotency-Key", "staff-second");
+        update.put("revision", 2).remove("status");
+        update.put("body", "A new update");
+        assertEquals(200, http.postForEntity(updatePath, new HttpEntity<>(update, headers), JsonNode.class)
+                .getStatusCode().value());
+        assertEquals(204, support("read-inbox", a, "support-a", readThrough).getStatusCode().value());
+        notificationInput.put("unread", true);
+        var unread = body(support("inbox", a, "support-a", notificationInput));
+        assertEquals(1, unread.path("unreadCount").asInt());
+        assertEquals(1, unread.path("items").size());
+
+        var deleted = event(32, "account.deleted", a, "support-a")
+                .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false);
+        assertEquals(200, send(deleted).getStatusCode().value());
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.support_tickets WHERE account_id=?", UUID.fromString(a)));
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.support_updates WHERE ticket_id=?", UUID.fromString(ticketId)));
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.support_receipts WHERE account_id=?", UUID.fromString(a)));
+    }
+
+    private ResponseEntity<JsonNode> support(String action, String account, String rk, JsonNode input) throws Exception {
+        String path = "/internal/support/" + action;
+        var envelope = json.createObjectNode().put("accountId", account).put("rk", rk);
+        envelope.set("input", input);
+        byte[] bytes = json.writeValueAsBytes(envelope);
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Iqra-Key-Id", "v1");
+        headers.set("Iqra-Signature", signatures.sign("v1", "POST", path, bytes, Instant.now()));
+        return http.postForEntity(path, new HttpEntity<>(bytes, headers), JsonNode.class);
+    }
+
     private static void migrate(String file, String schema, String history, boolean assumeRole) throws Exception {
         try (var connection = owner()) {
             if (assumeRole) {

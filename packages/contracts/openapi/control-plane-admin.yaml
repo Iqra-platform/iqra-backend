@@ -1444,6 +1444,266 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+  /admin/tickets:
+    get:
+      operationId: listSupportTickets
+      summary: List support requests
+      parameters:
+        - name: kind
+          in: query
+          schema: &a3
+            type: string
+            enum:
+              - idea
+              - bug
+        - name: status
+          in: query
+          schema: &a2
+            type: string
+            enum:
+              - new
+              - in_review
+              - needs_details
+              - closed
+        - name: reference
+          in: query
+          schema: &a1
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+        - name: cursor
+          in: query
+          schema: &a5
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Ticket page
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: &a6
+                          type: string
+                          format: uuid
+                        reference: *a1
+                        status: *a2
+                        createdAt: &a4
+                          type: string
+                          format: date-time
+                        revision: *a1
+                        kind: *a3
+                        subject: &a7
+                          type: string
+                          minLength: 1
+                          maxLength: 80
+                        updatedAt: *a4
+                        steps: &a8
+                          anyOf:
+                            - type: string
+                              minLength: 0
+                              maxLength: 1000
+                            - type: "null"
+                        diagnostics: &a9
+                          anyOf:
+                            - type: object
+                              additionalProperties: false
+                              properties:
+                                appVersion:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 32
+                                deviceClass:
+                                  type: string
+                                  enum:
+                                    - phone
+                                    - tablet
+                                    - desktop
+                                    - unknown
+                                platform:
+                                  type: string
+                                  enum:
+                                    - android
+                                    - web
+                                    - unknown
+                                osVersion:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 32
+                              required:
+                                - appVersion
+                                - deviceClass
+                                - platform
+                                - osVersion
+                            - type: "null"
+                      required:
+                        - id
+                        - reference
+                        - status
+                        - createdAt
+                        - revision
+                        - kind
+                        - subject
+                        - updatedAt
+                        - steps
+                        - diagnostics
+                  nextCursor:
+                    anyOf:
+                      - *a5
+                      - type: "null"
+                required:
+                  - items
+                  - nextCursor
+        default: &a10
+          description: Request rejected or dependency unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 240
+                  retryAt: *a4
+                required:
+                  - error
+  /admin/tickets/{id}:
+    parameters:
+      - &a11
+        in: path
+        name: id
+        required: true
+        schema: *a6
+    get:
+      operationId: getSupportTicket
+      summary: Read a support request
+      responses:
+        "200":
+          description: Ticket thread
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id: *a6
+                  reference: *a1
+                  status: *a2
+                  createdAt: *a4
+                  revision: *a1
+                  kind: *a3
+                  subject: *a7
+                  updatedAt: *a4
+                  steps: *a8
+                  diagnostics: *a9
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: *a6
+                        authorKind:
+                          type: string
+                          enum:
+                            - reader
+                            - staff
+                        body:
+                          type: string
+                          minLength: 1
+                          maxLength: 2000
+                        createdAt: *a4
+                      required:
+                        - id
+                        - authorKind
+                        - body
+                        - createdAt
+                required:
+                  - id
+                  - reference
+                  - status
+                  - createdAt
+                  - revision
+                  - kind
+                  - subject
+                  - updatedAt
+                  - steps
+                  - diagnostics
+                  - messages
+        default: *a10
+  /admin/tickets/{id}/updates:
+    parameters:
+      - *a11
+    post:
+      operationId: updateSupportTicket
+      summary: Reply or change status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: *a1
+                status: *a2
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+              required:
+                - revision
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id: *a6
+                  status: *a2
+                  revision: *a1
+                required:
+                  - id
+                  - status
+                  - revision
+        default: *a10
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]+$
 components:
   securitySchemes:
     cloudflareAccess:

@@ -89,6 +89,518 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+  /internal/support/create:
+    post:
+      operationId: createReaderTicket
+      summary: Create a support ticket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: &a1
+                  type: string
+                  format: uuid
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                input:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    key: &a12
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: ^[A-Za-z0-9_-]+$
+                    kind: &a5
+                      type: string
+                      enum:
+                        - idea
+                        - bug
+                    subject:
+                      type: string
+                      minLength: 1
+                      maxLength: 80
+                    body:
+                      type: string
+                      minLength: 1
+                      maxLength: 2000
+                    steps:
+                      type: string
+                      minLength: 0
+                      maxLength: 1000
+                    diagnostics: &a6
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        appVersion:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        deviceClass:
+                          type: string
+                          enum:
+                            - phone
+                            - tablet
+                            - desktop
+                            - unknown
+                        platform:
+                          type: string
+                          enum:
+                            - android
+                            - web
+                            - unknown
+                        osVersion:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                      required:
+                        - appVersion
+                        - deviceClass
+                        - platform
+                        - osVersion
+                  required:
+                    - key
+                    - kind
+                    - subject
+                    - body
+              required:
+                - accountId
+                - rk
+                - input
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema: &a13
+                type: object
+                additionalProperties: false
+                properties:
+                  id: *a1
+                  reference: &a2
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  status: &a4
+                    type: string
+                    enum:
+                      - new
+                      - in_review
+                      - needs_details
+                      - closed
+                  createdAt: &a3
+                    type: string
+                    format: date-time
+                  revision: *a2
+                required:
+                  - id
+                  - reference
+                  - status
+                  - createdAt
+                  - revision
+        "429": &a14
+          description: Account quota exhausted
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    enum:
+                      - support_rate_limited
+                  retryAt: *a3
+                required:
+                  - error
+                  - retryAt
+          headers:
+            Retry-After:
+              schema: *a2
+        default: &a8
+          description: Request rejected or dependency unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 240
+                  retryAt: *a3
+                required:
+                  - error
+  /internal/support/list:
+    post:
+      operationId: listReaderTickets
+      summary: List account-owned tickets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                input:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    cursor: &a7
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                    limit: &a15
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+              required:
+                - accountId
+                - rk
+                - input
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: *a1
+                        reference: *a2
+                        status: *a4
+                        createdAt: *a3
+                        revision: *a2
+                        kind: *a5
+                        subject: &a9
+                          type: string
+                          minLength: 1
+                          maxLength: 80
+                        updatedAt: *a3
+                        steps: &a10
+                          anyOf:
+                            - type: string
+                              minLength: 0
+                              maxLength: 1000
+                            - type: "null"
+                        diagnostics: &a11
+                          anyOf:
+                            - *a6
+                            - type: "null"
+                      required:
+                        - id
+                        - reference
+                        - status
+                        - createdAt
+                        - revision
+                        - kind
+                        - subject
+                        - updatedAt
+                        - steps
+                        - diagnostics
+                  nextCursor:
+                    anyOf:
+                      - *a7
+                      - type: "null"
+                required:
+                  - items
+                  - nextCursor
+        default: *a8
+  /internal/support/detail:
+    post:
+      operationId: getReaderTicket
+      summary: Read an owned ticket thread
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                input:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    id: *a1
+                  required:
+                    - id
+              required:
+                - accountId
+                - rk
+                - input
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id: *a1
+                  reference: *a2
+                  status: *a4
+                  createdAt: *a3
+                  revision: *a2
+                  kind: *a5
+                  subject: *a9
+                  updatedAt: *a3
+                  steps: *a10
+                  diagnostics: *a11
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: *a1
+                        authorKind:
+                          type: string
+                          enum:
+                            - reader
+                            - staff
+                        body:
+                          type: string
+                          minLength: 1
+                          maxLength: 2000
+                        createdAt: *a3
+                      required:
+                        - id
+                        - authorKind
+                        - body
+                        - createdAt
+                required:
+                  - id
+                  - reference
+                  - status
+                  - createdAt
+                  - revision
+                  - kind
+                  - subject
+                  - updatedAt
+                  - steps
+                  - diagnostics
+                  - messages
+        default: *a8
+  /internal/support/follow-up:
+    post:
+      operationId: addReaderTicketMessage
+      summary: Add a requested follow-up
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                input:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    key: *a12
+                    id: *a1
+                    revision: *a2
+                    body:
+                      type: string
+                      minLength: 1
+                      maxLength: 2000
+                  required:
+                    - key
+                    - id
+                    - revision
+                    - body
+              required:
+                - accountId
+                - rk
+                - input
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: *a13
+        "429": *a14
+        default: *a8
+  /internal/support/inbox:
+    post:
+      operationId: listSupportInbox
+      summary: List private ticket updates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                input:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    cursor: *a7
+                    limit: *a15
+                    unread:
+                      type: boolean
+                    locale:
+                      type: string
+                      enum:
+                        - ar
+                        - en
+              required:
+                - accountId
+                - rk
+                - input
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: *a1
+                        title:
+                          type: string
+                          minLength: 1
+                          maxLength: 80
+                        body:
+                          type: string
+                          minLength: 1
+                          maxLength: 240
+                        source:
+                          type: string
+                          enum:
+                            - support
+                        target:
+                          type: object
+                          additionalProperties: false
+                          properties:
+                            kind:
+                              type: string
+                              enum:
+                                - support
+                            ticketId: *a1
+                          required:
+                            - kind
+                            - ticketId
+                        readAt:
+                          anyOf:
+                            - *a3
+                            - type: "null"
+                        createdAt: *a3
+                      required:
+                        - id
+                        - title
+                        - body
+                        - source
+                        - target
+                        - readAt
+                        - createdAt
+                  nextCursor:
+                    anyOf:
+                      - *a7
+                      - type: "null"
+                  unreadCount:
+                    type: integer
+                    minimum: 0
+                  cutoff: *a7
+                required:
+                  - items
+                  - nextCursor
+                  - unreadCount
+                  - cutoff
+        default: *a8
+  /internal/support/read-inbox:
+    post:
+      operationId: markSupportInbox
+      summary: Mark owned ticket updates as read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                accountId: *a1
+                rk:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                input:
+                  oneOf:
+                    - type: object
+                      additionalProperties: false
+                      properties:
+                        ids:
+                          type: array
+                          items: *a1
+                          minItems: 1
+                          maxItems: 50
+                      required:
+                        - ids
+                    - type: object
+                      additionalProperties: false
+                      properties:
+                        through: *a7
+                      required:
+                        - through
+              required:
+                - accountId
+                - rk
+                - input
+      responses:
+        "204":
+          description: Success
+        default: *a8
 components:
   securitySchemes:
     iqraSignature:

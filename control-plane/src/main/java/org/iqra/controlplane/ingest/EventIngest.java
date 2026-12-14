@@ -114,6 +114,7 @@ class EventIngest {
 
     private void delete(UUID account, JsonNode data) {
         db.update("UPDATE iqra.accounts SET email=NULL, deleted_at=? WHERE id=?", time(data, "deletedAt"), account);
+        db.update("DELETE FROM iqra.support_tickets WHERE account_id=?", account);
         db.update("DELETE FROM iqra.reader_usage_daily_event_ids WHERE account_id=?", account);
         db.update("DELETE FROM iqra.reader_usage_monthly WHERE account_id=?", account);
         db.update("DELETE FROM iqra.usage_threshold_events WHERE account_id=?", account);

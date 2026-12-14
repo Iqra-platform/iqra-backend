@@ -20,6 +20,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 final class RequestAccess extends OncePerRequestFilter {
     private static final int MAX_INGEST_BODY = 1_048_576;
+    private static final int MAX_SUPPORT_BODY = 25 * 1024;
     private static final int MAX_SETTINGS_BODY = 65_536;
     private final ServiceSignatures signatures;
     private final JwtDecoder access;
@@ -44,12 +45,13 @@ final class RequestAccess extends OncePerRequestFilter {
                 reject(response, 401, "session_revoked");
                 return;
             }
-            if (request.getContentLengthLong() > MAX_INGEST_BODY) {
+            int maxBody = path.startsWith("/internal/support/") ? MAX_SUPPORT_BODY : MAX_INGEST_BODY;
+            if (request.getContentLengthLong() > maxBody) {
                 reject(response, 413, "too_large");
                 return;
             }
-            byte[] body = request.getInputStream().readNBytes(MAX_INGEST_BODY + 1);
-            if (body.length > MAX_INGEST_BODY) {
+            byte[] body = request.getInputStream().readNBytes(maxBody + 1);
+            if (body.length > maxBody) {
                 reject(response, 413, "too_large");
                 return;
             }

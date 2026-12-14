@@ -278,6 +278,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List support requests */
+        get: operations["listSupportTickets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tickets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Read a support request */
+        get: operations["getSupportTicket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tickets/{id}/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reply or change status */
+        post: operations["updateSupportTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1092,6 +1147,194 @@ export interface operations {
             400: components["responses"]["Error400"];
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+        };
+    };
+    listSupportTickets: {
+        parameters: {
+            query?: {
+                kind?: "idea" | "bug";
+                status?: "new" | "in_review" | "needs_details" | "closed";
+                reference?: number;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            reference: number;
+                            /** @enum {string} */
+                            status: "new" | "in_review" | "needs_details" | "closed";
+                            /** Format: date-time */
+                            createdAt: string;
+                            revision: number;
+                            /** @enum {string} */
+                            kind: "idea" | "bug";
+                            subject: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            steps: string | null;
+                            diagnostics: {
+                                appVersion: string;
+                                /** @enum {string} */
+                                deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                                /** @enum {string} */
+                                platform: "android" | "web" | "unknown";
+                                osVersion: string;
+                            } | null;
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    getSupportTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket thread */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        reference: number;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        /** Format: date-time */
+                        createdAt: string;
+                        revision: number;
+                        /** @enum {string} */
+                        kind: "idea" | "bug";
+                        subject: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        steps: string | null;
+                        diagnostics: {
+                            appVersion: string;
+                            /** @enum {string} */
+                            deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                            /** @enum {string} */
+                            platform: "android" | "web" | "unknown";
+                            osVersion: string;
+                        } | null;
+                        messages: {
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            authorKind: "reader" | "staff";
+                            body: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    updateSupportTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    /** @enum {string} */
+                    status?: "new" | "in_review" | "needs_details" | "closed";
+                    body?: string;
+                    reason?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
         };
     };
 }
