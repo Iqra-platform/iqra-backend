@@ -7,6 +7,11 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.Locale;
+import java.util.Map;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.AbstractDataSource;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
 import liquibase.Liquibase;
@@ -69,6 +74,27 @@ class PostgresHarnessTest {
         var report = Path.of("build/reports/db/postgres-schema.sql");
         Files.createDirectories(report.getParent());
         Files.writeString(report, dump.getStdout());
+    }
+
+    @Test
+    void readinessRequiresTheRuntimeRoleOnTheMigratedDatabase() {
+        assertEquals(200, healthAs(APP).ready().getStatusCode().value());
+        assertEquals(503, healthAs(OWNER).ready().getStatusCode().value());
+    }
+
+    private static HealthController healthAs(String role) {
+        var jdbc = new JdbcTemplate(new AbstractDataSource() {
+            @Override
+            public Connection getConnection() throws SQLException {
+                return connect(role);
+            }
+
+            @Override
+            public Connection getConnection(String username, String password) throws SQLException {
+                return getConnection();
+            }
+        });
+        return new HealthController(new StaticListableBeanFactory(Map.of("jdbc", jdbc)).getBeanProvider(JdbcOperations.class));
     }
 
     @Test
