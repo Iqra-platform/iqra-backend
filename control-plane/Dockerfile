@@ -3,6 +3,7 @@ WORKDIR /src/control-plane
 COPY control-plane/gradlew control-plane/build.gradle control-plane/settings.gradle ./
 COPY control-plane/gradle/ gradle/
 COPY control-plane/src/main/ src/main/
+COPY packages/contracts/generated/limits.json /src/packages/contracts/generated/limits.json
 COPY packages/contracts/messages/ /src/packages/contracts/messages/
 RUN chmod +x gradlew && ./gradlew --no-daemon bootJar
 

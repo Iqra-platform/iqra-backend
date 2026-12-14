@@ -9,18 +9,24 @@ type SwitchKey = {
 type PlanLimits = Partial<Record<LimitKey, LimitValue>>;
 
 export type ControlPatch = {
+  controlRevision?: number;
   switches?: Partial<Record<SwitchKey, boolean>>;
   limits?: Partial<Record<Plan, PlanLimits>>;
 };
 
-export type ControlSnapshot = Required<ControlPatch>;
+export type ControlSnapshot = Required<Omit<ControlPatch, 'controlRevision'>>;
 export const defaultControl: ControlSnapshot = { switches: {}, limits: {} };
 
 export function parseControlPatch(value: unknown): ControlPatch | null {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== 'reason' && key !== 'limits' && key !== 'switches')
+  if (!isRecord(value) || Object.keys(value).some(key => key !== 'reason' && key !== 'limits' && key !== 'switches' && key !== 'controlRevision')
     || typeof value.reason !== 'string' || !value.reason.trim() || value.reason.length > 2000) return null;
 
   const patch: ControlPatch = {};
+  if (value.controlRevision !== undefined) {
+    if (typeof value.controlRevision !== 'number' || !Number.isSafeInteger(value.controlRevision)
+      || value.controlRevision < 1) return null;
+    patch.controlRevision = value.controlRevision;
+  }
   if (value.switches !== undefined) {
     if (!isRecord(value.switches)) return null;
     const switches: NonNullable<ControlPatch['switches']> = {};

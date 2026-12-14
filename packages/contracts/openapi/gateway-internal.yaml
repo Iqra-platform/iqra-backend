@@ -627,6 +627,11 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                controlRevision:
+                  description: Required once a revisioned Control Plane has published settings.
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
                 switches:
                   type: object
                   additionalProperties:
@@ -674,6 +679,12 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+        '409':
+          description: Stale or conflicting Control Plane settings revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /internal/dev/session:
     post:
       operationId: createDevSession

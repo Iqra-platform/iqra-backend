@@ -33,6 +33,7 @@ class HealthController {
                 if (Boolean.TRUE.equals(appRole)) {
                     db.execute("SELECT 1 FROM iqra.admin_users WHERE false");
                     db.execute("SELECT 1 FROM iqra.processed_events WHERE false");
+                    db.execute("SELECT 1 FROM iqra.admin_control_settings WHERE false");
                     return ResponseEntity.ok(Map.of("ok", true));
                 }
             } catch (DataAccessException ignored) {

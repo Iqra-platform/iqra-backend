@@ -52,3 +52,5 @@ The [E6.1 handoff](docs/work-in-progress/40-e6-1-service-signatures/README.md) r
 The [Control Plane Dev runbook](docs/control-plane-dev.md) describes container checks, JDBC roles, IAM and the first deployment approval. The [E6.1 handoff](docs/work-in-progress/40-e6-1-service-signatures/README.md) indexes the HTTP security tests.
 
 The [E6.2 ingest handoff](docs/work-in-progress/48-e6-2-ingest/README.md) covers the signed event API, versioned schemas, PostgreSQL projections, and partial-batch verification.
+
+The [E6.3 settings handoff](docs/work-in-progress/50-e6-3-admin-settings/README.md) documents the dashboard flow from validation and audit to Gateway confirmation.

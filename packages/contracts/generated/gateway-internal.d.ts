@@ -557,6 +557,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description Required once a revisioned Control Plane has published settings. */
+                    controlRevision?: number;
                     switches?: {
                         [key: string]: boolean;
                     };
@@ -583,6 +585,15 @@ export interface operations {
             400: components["responses"]["Error400"];
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+            /** @description Stale or conflicting Control Plane settings revision */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     createDevSession: {

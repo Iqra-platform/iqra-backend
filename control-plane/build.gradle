@@ -35,6 +35,7 @@ tasks.named('test') {
 }
 
 tasks.named('processResources') {
+    from('../packages/contracts/generated/limits.json') { rename { 'limits-catalog.json' } }
     from('../packages/contracts/messages') {
         include '*.schema.json'
         into 'gateway-event-schemas'

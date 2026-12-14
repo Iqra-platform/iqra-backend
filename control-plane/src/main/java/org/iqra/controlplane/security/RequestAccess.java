@@ -20,6 +20,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 final class RequestAccess extends OncePerRequestFilter {
     private static final int MAX_INGEST_BODY = 1_048_576;
+    private static final int MAX_SETTINGS_BODY = 65_536;
     private final ServiceSignatures signatures;
     private final JwtDecoder access;
     private final Function<String, String> adminRole;
@@ -56,7 +57,7 @@ final class RequestAccess extends OncePerRequestFilter {
                 reject(response, 401, "session_revoked");
                 return;
             }
-            chain.doFilter(new SignedBody(request, body), response);
+            chain.doFilter(new BufferedBody(request, body), response);
             return;
         }
         if (path.startsWith("/admin/")) {
@@ -77,6 +78,19 @@ final class RequestAccess extends OncePerRequestFilter {
             }
             request.setAttribute("iqra.admin.email", email);
             request.setAttribute("iqra.admin.role", role);
+            if (path.equals("/admin/switches") && request.getMethod().equals("PUT")) {
+                if (request.getContentLengthLong() > MAX_SETTINGS_BODY) {
+                    reject(response, 413, "too_large");
+                    return;
+                }
+                byte[] body = request.getInputStream().readNBytes(MAX_SETTINGS_BODY + 1);
+                if (body.length > MAX_SETTINGS_BODY) {
+                    reject(response, 413, "too_large");
+                    return;
+                }
+                chain.doFilter(new BufferedBody(request, body), response);
+                return;
+            }
             chain.doFilter(request, response);
             return;
         }
@@ -101,10 +115,10 @@ final class RequestAccess extends OncePerRequestFilter {
         response.getWriter().write("{\"error\":\"" + code + "\",\"message\":\"" + code + "\"}");
     }
 
-    private static final class SignedBody extends HttpServletRequestWrapper {
+    private static final class BufferedBody extends HttpServletRequestWrapper {
         private final byte[] body;
 
-        SignedBody(HttpServletRequest request, byte[] body) {
+        BufferedBody(HttpServletRequest request, byte[] body) {
             super(request);
             this.body = body;
         }

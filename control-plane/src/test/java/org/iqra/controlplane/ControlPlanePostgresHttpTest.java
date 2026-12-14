@@ -1,7 +1,11 @@
-package org.iqra.controlplane.ingest;
+package org.iqra.controlplane;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,9 +23,11 @@ import liquibase.Liquibase;
 import liquibase.database.core.PostgresDatabase;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
+import org.iqra.controlplane.gateway.GatewayClient;
 import org.iqra.controlplane.security.ServiceSignatures;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -31,29 +37,39 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 @Testcontainers(disabledWithoutDocker = true)
 @ActiveProfiles("service")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class EventIngestPostgresTest {
+class ControlPlanePostgresHttpTest {
     private static final String KEY = Base64.getUrlEncoder().encodeToString(new byte[32]);
     private static final String INGEST = "/internal/ingest";
     private static final String LOGIN = "fixture_service";
     private static final String PASSWORD = "fixture-service-password";
 
     @Container
-    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine")
+            .withNetwork(Network.newNetwork()).withNetworkAliases("postgres-fixture");
 
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate db;
     @Autowired ObjectMapper json;
     @Autowired ServiceSignatures signatures;
+    @MockitoBean GatewayClient gateway;
+    @MockitoBean JwtDecoder access;
 
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry settings) {
@@ -70,6 +86,7 @@ class EventIngestPostgresTest {
         try (var connection = owner(); var statement = connection.createStatement()) {
             statement.execute("CREATE ROLE fixture_service LOGIN PASSWORD 'fixture-service-password'");
             statement.execute("GRANT iqra_app TO fixture_service");
+            statement.execute("INSERT INTO iqra.admin_users(email, role) VALUES ('owner@example.com','owner'),('support@example.com','support')");
         }
     }
 
@@ -135,6 +152,92 @@ class EventIngestPostgresTest {
         var retry = send(create, report);
         assertEquals(200, retry.getStatusCode().value());
         assertEquals(2, body(retry).path("accepted").asInt(-1));
+    }
+
+    @Test
+    void publishesAdminBackupSettingsAndReplaysAnUnconfirmedDeliveryBeforeTheNextChange() throws Exception {
+        when(access.decode("owner-fixture")).thenReturn(Jwt.withTokenValue("owner-fixture").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        when(access.decode("support-fixture")).thenReturn(Jwt.withTokenValue("support-fixture").header("alg", "RS256")
+                .claim("email", "support@example.com").build());
+        String interval = "readingSync.checkpointIntervalDays";
+        String size = "readingSync.checkpointMaxBytes";
+        assertEquals(403, updateSettings("support-fixture", interval, 3).getStatusCode().value());
+        assertEquals(400, updateSettings("owner-fixture", interval, 8).getStatusCode().value());
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.audit_log WHERE target_type='control_settings'"));
+
+        var published = new java.util.ArrayList<JsonNode>();
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> ok = mock(java.net.http.HttpResponse.class);
+        when(ok.statusCode()).thenReturn(204);
+        when(gateway.send(eq("PUT"), eq("/internal/switches"), any(byte[].class))).thenAnswer(call -> {
+            byte[] raw = call.getArgument(2);
+            assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='control_settings.requested'"
+                    + " AND target_id=(SELECT pending->>'id' FROM iqra.admin_control_settings WHERE id)"));
+            published.add(json.readTree(raw));
+            if (published.size() == 1) throw new java.io.IOException("fixture interrupted the response");
+            return ok;
+        });
+
+        assertEquals(503, updateSettings("owner-fixture", interval, 3).getStatusCode().value());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.admin_control_settings WHERE pending IS NOT NULL"));
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='control_settings.unconfirmed'"));
+        assertEquals(0, settings("owner-fixture").path("limits").path("free").size());
+
+        assertEquals(204, updateSettings("owner-fixture", size, 1_048_576).getStatusCode().value());
+        assertEquals(3, published.size());
+        assertEquals(published.get(0), published.get(1));
+        assertEquals(1, published.get(1).path("controlRevision").asInt());
+        assertEquals(2, published.get(2).path("controlRevision").asInt());
+        var confirmed = settings("owner-fixture").path("limits").path("free");
+        assertEquals(published.get(2).path("limits").path("free"), confirmed);
+        assertEquals(3, confirmed.path(interval).asInt());
+        assertEquals(1_048_576, confirmed.path(size).asInt());
+        assertEquals(2, scalar("SELECT count(DISTINCT target_id) FROM iqra.audit_log WHERE action='control_settings.applied'"));
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.admin_control_settings WHERE pending IS NOT NULL"));
+    }
+
+    private JsonNode settings(String token) {
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", token);
+        return body(http.exchange("/admin/switches", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+    }
+
+    private ResponseEntity<JsonNode> updateSettings(String token, String key, int value) {
+        var patch = json.createObjectNode().put("reason", "synthetic admin settings test");
+        patch.putObject("limits").putObject("free").put(key, value);
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", token);
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return http.exchange("/admin/switches", HttpMethod.PUT, new HttpEntity<>(patch, headers), JsonNode.class);
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "IQRA_TEST_CONTAINER_IMAGE", matches = ".+")
+    void bootsPackagedDevCandidateWithinItsRuntimeLimits() {
+        try (var candidate = new GenericContainer<>(DockerImageName.parse(System.getenv("IQRA_TEST_CONTAINER_IMAGE")))
+                .withNetwork(postgres.getNetwork()).withExposedPorts(9091)
+                .withEnv("PORT", "9091").withEnv("SPRING_PROFILES_ACTIVE", "service")
+                .withEnv("IQRA_DB_JDBC_URL", "jdbc:postgresql://postgres-fixture:5432/" + postgres.getDatabaseName())
+                .withEnv("IQRA_DB_USER", LOGIN).withEnv("IQRA_DB_PASSWORD", PASSWORD)
+                .withEnv("CP_HMAC_KEY_v1", KEY)
+                .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig().withMemory(512L * 1024 * 1024).withNanoCPUs(1_000_000_000L))
+                .waitingFor(Wait.forHttp("/v1/ready").forPort(9091))) {
+            candidate.start();
+            var client = new TestRestTemplate();
+            String origin = "http://" + candidate.getHost() + ":" + candidate.getMappedPort(9091);
+            assertEquals(200, client.getForEntity(origin + "/v1/ready", JsonNode.class).getStatusCode().value());
+            assertEquals(403, client.getForEntity(origin + "/admin/switches", JsonNode.class).getStatusCode().value());
+            var headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            byte[] bytes = "{\"messages\":[]}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals(401, client.postForEntity(origin + INGEST, new HttpEntity<>(bytes, headers), JsonNode.class)
+                    .getStatusCode().value());
+            headers.set("Iqra-Key-Id", "v1");
+            headers.set("Iqra-Signature", signatures.sign("v1", "POST", INGEST, bytes, Instant.now()));
+            assertEquals(400, client.postForEntity(origin + INGEST, new HttpEntity<>(bytes, headers), JsonNode.class)
+                    .getStatusCode().value());
+        }
     }
 
     private static void migrate(String file, String schema, String history, boolean assumeRole) throws Exception {

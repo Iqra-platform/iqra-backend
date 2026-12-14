@@ -105,6 +105,30 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
   }
 });
 
+it('keeps the confirmed Admin backup settings when an older signed publish arrives late', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  try {
+    const control = env.CONTROL.getByName('managed-settings-fixture');
+    const namespace = { getByName: () => control } as typeof env.CONTROL;
+    const config = { CONTROL: namespace, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+    const first = { controlRevision: 1, limits: { free: { 'readingSync.checkpointIntervalDays': 3 } }, reason: 'fixture' };
+    const next = { controlRevision: 2, limits: { free: {
+      'readingSync.checkpointIntervalDays': 2, 'readingSync.checkpointMaxBytes': 1_048_576,
+    } }, reason: 'fixture' };
+    const publish = async (value: object, time = at) => worker.fetch(await signed(JSON.stringify(value), time), config);
+    expect((await publish(first)).status).toBe(204);
+    expect((await publish(next)).status).toBe(204);
+    await evictDurableObject(control);
+    expect((await publish(next, at + 1000)).status).toBe(204);
+    expect((await publish(first, at + 1000)).status).toBe(409);
+    expect((await publish({ ...first, controlRevision: 2 }, at + 1000)).status).toBe(409);
+    expect((await publish({ ...first, controlRevision: undefined }, at + 1000)).status).toBe(409);
+    expect((await control.read()).limits.free).toMatchObject(next.limits.free);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('refreshes cached settings at 60 seconds and keeps the last-started concurrent read', async () => {
   let time = at;
   let snapshot: ControlSnapshot = { switches: { 'sync.enabled': true }, limits: {} };
