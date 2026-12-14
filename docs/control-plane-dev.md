@@ -1,0 +1,34 @@
+# Control Plane on Cloud Run Dev
+
+## Prepare a candidate
+
+Run `./gradlew test` and build the image with Docker from `control-plane/`. The image accepts Cloud Run's `PORT` and runs as a non-root user. For a local listener smoke test, publish an arbitrary port bound to loopback and check these requests:
+
+| Request | Expected |
+| --- | --- |
+| `GET /v1/health` | `200` |
+| `GET /v1/ready` | `503` until the service profile can query the migrated PostgreSQL fixture as the app role |
+| Unsigned `POST /internal/ingest` | `401` |
+| `GET /admin/readers` without Access JWT | `403` |
+
+The Cloud Run startup probe uses `/v1/ready`. The liveness probe can use `/v1/health` so a temporary database outage does not trigger process restarts. The [container contract](https://docs.cloud.google.com/run/docs/container-contract) and [probe configuration](https://docs.cloud.google.com/run/docs/configuring/healthchecks) describe the platform settings.
+
+## Service inputs
+
+| Input | Source |
+| --- | --- |
+| `SPRING_PROFILES_ACTIVE=service` | Cloud Run revision configuration |
+| `IQRA_DB_JDBC_URL` | PostgreSQL JDBC URL for Dev, verified TLS; use the pooler for app connections where supported |
+| `IQRA_DB_USER`, `IQRA_DB_PASSWORD` | Secret Manager; app login membership in `iqra_app` only |
+| `CP_HMAC_KEY_v1` | Versioned secret matching the approved Dev caller |
+| `IQRA_ACCESS_ISSUER`, `IQRA_ACCESS_AUDIENCE` | Approved Cloudflare Access team URL and admin application's audience |
+| `IQRA_GATEWAY_ORIGIN` | Approved Dev Gateway HTTPS origin |
+| `IQRA_GATEWAY_ACCESS_ID`, `IQRA_GATEWAY_ACCESS_SECRET` | Optional paired service credentials for the approved Gateway Access policy |
+
+Apply the [Liquibase steps](../control-plane/src/main/resources/db/changelog/README.md) against the direct Dev database connection as a separate operation before deploying the service. Keep migration credentials out of the service. Provision admin membership separately with approval. Pin Secret Manager versions in the revision. See [Cloud Run secret configuration](https://docs.cloud.google.com/run/docs/configuring/services/secrets).
+
+## Approval boundary
+
+The approved design calls for a dedicated Control Plane project and billing account, a Dev-only service with IAM-only invocation, request-based billing, zero minimum instances, one maximum instance, concurrency 80, 1 vCPU, 512 MiB, and a 30-second request timeout. Confirm the project, region, runtime service account, verified billing guardrails and each approved invoker before the first deploy. Validate unauthenticated requests get platform-level denial before testing application-level authorization with an IAM-authenticated caller. Live Gateway delivery and the Access-protected dashboard each need an approved invocation path. An HMAC or an Access JWT alone does not grant Cloud Run IAM invocation. See the [E0.5 setup](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/plans/backend/epics/E0-foundations.md#e05-dev-environment) and [billing guardrails](https://github.com/Iqra-platform/Iqra/blob/152481b/docs/system/cost-model-and-billing-protection.md#billing-protection-per-service).
+
+On first-deployment failure, keep the revision disconnected from queues and dashboard, and stop before further Cloud changes. On later deployments, verify the previous revision and schema compatibility before moving traffic back. Billing linkage, IAM grants, Neon setup and provider writes require owner approval at their respective steps.
