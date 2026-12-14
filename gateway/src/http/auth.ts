@@ -79,9 +79,9 @@ export class AuthHttp {
       const identity = await this.deps.jwt.verify(match[1], installId);
       const route = supportAction(path, method);
       if (route && this.deps.support && this.deps.ledger.authorizeSupport) {
-        if (method === 'POST' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
+        if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
         const retryAt = await this.deps.ledger.authorizeSupport(
-          identity.rk, identity, method === 'POST' && (route.action === 'read-inbox' ? 'inbox' : 'ticket'),
+          identity.rk, identity, method !== 'GET' && (route.action === 'read-inbox' || route.action === 'set-preferences' ? 'inbox' : 'ticket'),
         );
         if (retryAt !== null) {
           headers.set('Retry-After', String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))));
@@ -89,7 +89,7 @@ export class AuthHttp {
         }
         const input = await readSupport(request, route);
         const response = await this.deps.support(route.action, identity, input);
-        if (response.status === 204 && route.action === 'read-inbox') return new Response(null, { status: 204, headers });
+        if (response.status === 204 && (route.action === 'read-inbox' || route.action === 'set-preferences')) return new Response(null, { status: 204, headers });
         if (![200, 201, 400, 404, 409, 413, 422, 429].includes(response.status)) {
           return Response.json({ error: 'busy' }, { status: 503, headers });
         }
@@ -224,6 +224,14 @@ async function readJson(request: Request, maxBytes = 8192): Promise<Record<strin
 
 async function readSupport(request: Request, route: NonNullable<ReturnType<typeof supportAction>>) {
   if (route.action === 'detail') return { id: route.id };
+  if (route.action === 'preferences') return {};
+  if (route.action === 'set-preferences') {
+    const input = await readJson(request, maxSupportBytes);
+    if (Object.keys(input).length !== 3 || typeof input.newsEnabled !== 'boolean'
+      || (input.locale !== 'ar' && input.locale !== 'en')
+      || typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision) || input.revision < 1) throw badRequest();
+    return input;
+  }
   if (route.action === 'list' || route.action === 'inbox') {
     const params = new URL(request.url).searchParams;
     const cursor = params.get('cursor');

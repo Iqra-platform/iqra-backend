@@ -1,6 +1,6 @@
 import { canonicalServiceRequest, serviceKey, toHex } from '../adapters/crypto/service-signature';
 
-export type SupportAction = 'list' | 'detail' | 'create' | 'follow-up' | 'inbox' | 'read-inbox';
+export type SupportAction = 'list' | 'detail' | 'create' | 'follow-up' | 'inbox' | 'read-inbox' | 'preferences' | 'set-preferences';
 export type SupportIdentity = { sub: string; rk: string };
 type SupportClient = (action: SupportAction, identity: SupportIdentity, input: Record<string, unknown>) => Promise<Response>;
 
@@ -19,6 +19,10 @@ export const maxSupportBytes = 24 * 1024;
 export function supportAction(path: string, method: string): { action: SupportAction; id?: string } | undefined {
   if (path === '/v1/me/notifications' && method === 'GET') return { action: 'inbox' };
   if (path === '/v1/me/notifications/read' && method === 'POST') return { action: 'read-inbox' };
+  if (path === '/v1/me/notifications/preferences') {
+    if (method === 'GET') return { action: 'preferences' };
+    if (method === 'PUT') return { action: 'set-preferences' };
+  }
   if (path === ticketCollection) {
     if (method === 'GET') return { action: 'list' };
     if (method === 'POST') return { action: 'create' };
@@ -31,7 +35,7 @@ export function supportAction(path: string, method: string): { action: SupportAc
 }
 
 export function supportMethods(path: string): string[] {
-  return ['GET', 'POST'].filter(method => supportAction(path, method));
+  return ['GET', 'POST', 'PUT'].filter(method => supportAction(path, method));
 }
 
 export function supportClient(env: SupportEnv, now = Date.now): SupportClient | undefined {

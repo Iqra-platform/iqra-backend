@@ -126,6 +126,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/notifications/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the reader's product news preference */
+        get: operations["getNotificationPreferences"];
+        /** Update product news with the current preference revision */
+        put: operations["updateNotificationPreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/notifications/read": {
         parameters: {
             query?: never;
@@ -490,13 +508,13 @@ export interface components {
             id: string;
             title: string;
             body: string;
-            /** @constant */
-            source: "support";
+            /** @enum {string} */
+            source: "support" | "campaign";
             target: {
-                /** @constant */
-                kind: "support";
+                /** @enum {string} */
+                kind: "support" | "library" | "badges" | "contact";
                 /** Format: uuid */
-                ticketId: string;
+                ticketId?: string;
             };
             /** Format: date-time */
             readAt: string | null;
@@ -1626,6 +1644,120 @@ export interface operations {
                 content?: never;
             };
             /** @description Notifications unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current product news settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        newsEnabled: boolean;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Invalid reader session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preferences unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+                /** @description Required for browser requests. */
+                "X-Iqra-Csrf"?: "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    newsEnabled: boolean;
+                    revision: number;
+                    /** @enum {string} */
+                    locale: "ar" | "en";
+                };
+            };
+        };
+        responses: {
+            /** @description Preference saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid preference */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid reader session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Origin or CSRF check failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stale revision */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Too many attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Preferences unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

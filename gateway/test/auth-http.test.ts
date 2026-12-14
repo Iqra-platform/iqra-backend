@@ -62,6 +62,12 @@ async function fixture(diagnostics = false, support?: Pick<Fetcher, 'fetch'>) {
         body: body ? JSON.stringify(body) : undefined,
       },
     )),
+    preferences: (token: string, body?: object, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + '/v1/me/notifications/preferences', {
+        method: body ? 'PUT' : 'GET',
+        headers: { ...headers, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...custom },
+        body: body ? JSON.stringify(body) : undefined,
+      })),
     ticket: (token: string, value: unknown, custom: Record<string, string> = {}) =>
       handler.fetch(new Request(gateway + '/v1/me/tickets', {
         method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + token,
@@ -372,4 +378,22 @@ it('routes authenticated support notifications and marks their cursor read', asy
     { path: '/internal/support/inbox', input: { unread: true, locale: 'ar', limit: 20 } },
     { path: '/internal/support/read-inbox', input: { through: 'opaque' } },
   ]);
+});
+
+it('authenticates notification preference reads and revisioned writes', async () => {
+  const forwarded: object[] = [];
+  const invoker = { fetch: async (url: URL, init: RequestInit) => {
+    const envelope = await new Request(url, init).json<{ input: object }>();
+    forwarded.push({ action: url.pathname.split('/').at(-1), input: envelope.input });
+    return url.pathname.endsWith('/set-preferences') ? new Response(null, { status: 204 })
+      : Response.json({ newsEnabled: false, revision: 1 });
+  } } as Pick<Fetcher, 'fetch'>;
+  const f = await fixture(false, invoker);
+  const { accessToken } = await session(await f.signIn());
+  const update = { newsEnabled: true, locale: 'ar', revision: 1 };
+  expect((await f.preferences(accessToken, update, { 'X-Iqra-Csrf': '0' })).status).toBe(403);
+  expect((await f.preferences(accessToken, { ...update, accountId: 'other' })).status).toBe(400);
+  expect(await (await f.preferences(accessToken)).json()).toEqual({ newsEnabled: false, revision: 1 });
+  expect((await f.preferences(accessToken, update)).status).toBe(204);
+  expect(forwarded).toEqual([{ action: 'preferences', input: {} }, { action: 'set-preferences', input: update }]);
 });

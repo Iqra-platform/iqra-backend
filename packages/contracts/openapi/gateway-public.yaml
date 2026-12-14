@@ -374,6 +374,56 @@ paths:
         '400': { description: Invalid filter or cursor }
         '401': { description: Invalid reader session }
         '503': { description: Notifications unavailable }
+  /me/notifications/preferences:
+    get:
+      operationId: getNotificationPreferences
+      summary: Get the reader's product news preference
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      responses:
+        '200':
+          description: Current product news settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [newsEnabled, revision]
+                properties:
+                  newsEnabled: { type: boolean }
+                  revision: { type: integer, minimum: 1 }
+        '401': { description: Invalid reader session }
+        '503': { description: Preferences unavailable }
+    put:
+      operationId: updateNotificationPreferences
+      summary: Update product news with the current preference revision
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      - in: header
+        name: X-Iqra-Csrf
+        description: Required for browser requests.
+        schema: { type: string, const: '1' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [newsEnabled, revision, locale]
+              properties:
+                newsEnabled: { type: boolean }
+                revision: { type: integer, minimum: 1 }
+                locale: { type: string, enum: [ar, en] }
+      responses:
+        '204': { description: Preference saved }
+        '400': { description: Invalid preference }
+        '401': { description: Invalid reader session }
+        '403': { description: Origin or CSRF check failed }
+        '409': { description: Stale revision }
+        '429': { description: Too many attempts }
+        '503': { description: Preferences unavailable }
   /me/notifications/read:
     post:
       operationId: markReaderNotificationsRead
@@ -2040,12 +2090,12 @@ components:
         id: { type: string, format: uuid }
         title: { type: string }
         body: { type: string }
-        source: { type: string, const: support }
+        source: { type: string, enum: [support, campaign] }
         target:
           type: object
-          required: [kind, ticketId]
+          required: [kind]
           properties:
-            kind: { type: string, const: support }
+            kind: { type: string, enum: [support, library, badges, contact] }
             ticketId: { type: string, format: uuid }
         readAt: { type: [string, 'null'], format: date-time }
         createdAt: { type: string, format: date-time }
