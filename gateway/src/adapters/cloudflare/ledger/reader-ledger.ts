@@ -114,6 +114,26 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     await (this.maintenance || this.readingMaintenance || undefined)?.run();
   }
 
+  async manualCheckpoint(request?: { id: string; reason: string }) {
+    if (!this.checkpoint) return fail('not_found');
+    const settings = await this.settings();
+    try {
+      const account = this.checkCheckpointAccess(settings);
+      const jobs = new SqliteCheckpointJobs(this.ctx.storage, () =>
+        this.sql.exec<{ generation: string; revision: number }>(
+          'SELECT generation,head AS revision FROM sync_state WHERE id=1 AND generation=?', account.account_id,
+        ).toArray()[0]);
+      return this.ctx.storage.transactionSync(() => {
+        const outcome = request ? jobs.requestNow(request.id, request.reason, Date.now()) : undefined;
+        if (outcome === 'accepted') (this.maintenance || this.readingMaintenance || undefined)?.schedule();
+        return { ok: true as const, data: { ...jobs.status(), outcome } };
+      });
+    } catch (error) {
+      if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
+      throw error;
+    }
+  }
+
   async appendReading(reference: SessionReference, body: unknown, appliedCursor?: string) {
     const contentKey = this.readingKey();
     if (!contentKey) return fail('not_found');

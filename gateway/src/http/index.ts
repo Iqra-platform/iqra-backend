@@ -3,6 +3,7 @@ import { sessionMethod } from './auth';
 import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
 import { readerAdmin } from './reader-admin';
+import { manualCheckpoint, manualCheckpointPath } from './manual-checkpoint';
 import { governorShards } from '../core/governor';
 import type { GovernorEnv } from '../adapters/cloudflare/governor/governor-object';
 
@@ -27,6 +28,7 @@ export default {
       return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
     }
     if (path === controlPath) return updateControl(request, env);
+    if (path === manualCheckpointPath) return manualCheckpoint(request, env);
     const admin = readerAdmin(request, path, env);
     if (admin) return admin;
     if ((!sessionMethod(path) && !supportMethods(path).length)

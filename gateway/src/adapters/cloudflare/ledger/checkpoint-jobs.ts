@@ -15,6 +15,9 @@ export function migrateCheckpointJobs(sql: SqlStorage) {
     job_id TEXT, target_rev INTEGER, failures INTEGER NOT NULL DEFAULT 0, completed_job TEXT, completed_day INTEGER,
     CHECK ((job_id IS NULL) = (target_rev IS NULL))
   )`);
+  sql.exec(`CREATE TABLE IF NOT EXISTS checkpoint_requests (
+    request_id TEXT PRIMARY KEY, reason TEXT NOT NULL, requested_at INTEGER NOT NULL, revision INTEGER NOT NULL
+  )`);
 }
 
 export class SqliteCheckpointJobs {
@@ -28,6 +31,29 @@ export class SqliteCheckpointJobs {
   nextWake() {
     const head = this.readHead();
     return head ? this.row(head.generation)?.wake_at ?? null : null;
+  }
+
+  status() {
+    const head = this.readHead();
+    const row = head && this.row(head.generation);
+    return { revision: head?.revision ?? 0, backedUpRevision: row?.checkpoint_rev ?? 0,
+      nextRunAt: row?.wake_at ?? null, failures: row?.failures ?? 0 };
+  }
+
+  requestNow(id: string, reason: string, now: number) {
+    const prior = this.sql.exec<{ reason: string }>('SELECT reason FROM checkpoint_requests WHERE request_id=?', id).toArray()[0];
+    if (prior) {
+      if (prior.reason !== reason) throw new LedgerFailure({ code: 'conflict', rev: this.status().backedUpRevision });
+      return 'accepted' as const;
+    }
+    const head = this.readHead();
+    const row = head && this.row(head.generation);
+    if (!head || head.revision <= (row?.checkpoint_rev ?? 0)) return 'up_to_date' as const;
+    if (row?.job_id || (row?.wake_at != null && row.wake_at <= now)) return 'pending' as const;
+    this.sql.exec('INSERT OR IGNORE INTO checkpoint_job (id,generation) VALUES (1,?)', head.generation);
+    this.sql.exec('UPDATE checkpoint_job SET wake_at=? WHERE id=1 AND generation=?', now, head.generation);
+    this.sql.exec('INSERT INTO checkpoint_requests VALUES (?,?,?,?)', id, reason, now, head.revision);
+    return 'accepted' as const;
   }
 
   // Call after storing a new head. On activation, use the journal's transaction to persist both.

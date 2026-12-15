@@ -50,6 +50,27 @@ const fixture = (name: string) => {
   };
 };
 
+it('brings a pending checkpoint forward once and preserves a running job and its retry', async () => {
+  const { withJobs } = fixture('j');
+  await withJobs((jobs, sql) => {
+    expect(jobs.requestNow('empty', 'No changes', today)).toBe('up_to_date');
+    sql.exec('INSERT INTO synthetic_head VALUES (?,6)', generation);
+    expect(jobs.markDirty(reader, today, timing)).toBe(due);
+    expect(jobs.requestNow('manual', 'Pilot backup', today + 1000)).toBe('accepted');
+    expect(jobs.status()).toMatchObject({ revision: 6, backedUpRevision: 0, nextRunAt: today + 1000 });
+    expect(jobs.requestNow('manual', 'Pilot backup', today + 2000)).toBe('accepted');
+    expect(() => jobs.requestNow('manual', 'Different reason', today)).toThrow('conflict');
+    const job = jobs.begin(today + 1000)!;
+    const retry = jobs.retry(generation, job.jobId, today + 1000, timing);
+    expect(jobs.requestNow('during-retry', 'Pilot backup', today + 2000)).toBe('pending');
+    expect(jobs.nextWake()).toBe(retry);
+    expect(jobs.begin(retry)).toEqual(job);
+    jobs.complete(generation, { ...job, manifestId: 'verified-drive-receipt' }, reader, retry, timing);
+    expect(jobs.requestNow('clean', 'Pilot backup', retry)).toBe('up_to_date');
+    expect(jobs.status()).toEqual({ revision: 6, backedUpRevision: 6, nextRunAt: null, failures: 0 });
+  });
+});
+
 it('keeps idle readers idle and bounds a stable UTC jitter', async () => {
   const { withJobs } = fixture('c');
   await withJobs((jobs, sql) => {
