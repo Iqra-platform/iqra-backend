@@ -1,10 +1,10 @@
 import type { operations } from '@iqra/contracts/gateway-public';
 import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger/session-ledger';
 import { maxSupportBytes, supportAction, supportMethods, type supportClient } from './support';
-import type { AccessJwt } from '../adapters/crypto/access-jwt';
+import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
-import { LedgerFailure } from '../core/types';
+import { LedgerFailure, type AppendResult } from '../core/types';
 import { GoogleOAuthFailure } from '../ports/services';
 
 type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
@@ -15,7 +15,9 @@ const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
+  ['/v1/sync/changes', 'GET'], ['/v1/sync/bootstrap', 'GET'],
 ]);
+const maxReadingBody = 1_048_576;
 
 export function sessionMethod(path: string) {
   return routes.get(path) ?? (deviceRoute.test(path) ? 'DELETE' : undefined);
@@ -33,15 +35,24 @@ type Dependencies = {
   google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
   support?: ReturnType<typeof supportClient>;
   webOrigins: ReadonlySet<string>;
+  reading?: (identity: SessionIdentity, input: {
+    kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
+  }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
+  appendReading?: (identity: SessionIdentity, body: unknown, applied?: string) => Promise<{
+    body: AppendResult; head: number; needsSync: boolean; configVersion: string;
+  }>;
 };
 
 export class AuthHttp {
   constructor(private readonly deps: Dependencies, private readonly googleDiagnostics = false) {}
 
   async fetch(request: Request): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
+    const append = path === '/v1/sync/changes' && this.deps.appendReading;
     const standard = sessionMethod(path);
-    const methods = standard ? [standard] : this.deps.support ? supportMethods(path) : [];
+    const methods = append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : [];
     const method = request.method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
@@ -49,11 +60,13 @@ export class AuthHttp {
     if (origin && this.deps.webOrigins.has(origin)) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
-      headers.set('Access-Control-Expose-Headers', 'Iqra-Request-Id, Retry-After');
+      headers.set('Access-Control-Expose-Headers', reading
+        ? 'Iqra-Request-Id, Iqra-Config-Version, X-Iqra-Need-Sync, X-Iqra-Sync-Revision, Retry-After'
+        : 'Iqra-Request-Id, Retry-After');
     }
 
     try {
-      if (!methods.length) return new Response(null, { status: 404, headers });
+      if (!methods.length || (reading && !this.deps.reading)) return new Response(null, { status: 404, headers });
       if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
       if (request.method === 'OPTIONS') {
         const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
@@ -99,6 +112,26 @@ export class AuthHttp {
         return new Response(response.body, { status: response.status, headers });
       }
       if (route) return Response.json({ error: 'busy' }, { status: 503, headers });
+      if (reading) {
+        const writing = append && request.method === 'POST';
+        const kind = path.endsWith('/changes') ? 'pull' : 'snapshot';
+        const cursor = queryValue(url, kind === 'pull' ? 'after' : 'cursor');
+        const applied = request.headers.get('X-Iqra-Applied-Cursor') ?? undefined;
+        const requestedLimit = queryValue(url, 'limit');
+        if ((!writing && kind === 'pull' && !cursor) || (cursor !== undefined && (!cursor || cursor.length > 4096))
+          || (applied !== undefined && (!applied || applied.length > 4096))
+          || (requestedLimit !== undefined && (!/^[0-9]{1,3}$/.test(requestedLimit)
+            || Number(requestedLimit) < 1 || Number(requestedLimit) > 200))) throw badRequest();
+        if (writing && url.search) throw badRequest();
+        const result = writing
+          ? await append(identity, await readJson(request, maxReadingBody), applied)
+          : await this.deps.reading!(identity, { kind, cursor, applied,
+            limit: requestedLimit === undefined ? 50 : Number(requestedLimit), requestId });
+        headers.set('X-Iqra-Sync-Revision', String(result.head));
+        headers.set('X-Iqra-Need-Sync', String(result.needsSync));
+        headers.set('Iqra-Config-Version', result.configVersion);
+        return Response.json(result.body, { headers });
+      }
       if (path === '/v1/me') {
         return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
       }
@@ -125,7 +158,19 @@ export class AuthHttp {
       if (this.googleDiagnostics && path === '/v1/auth/google' && error instanceof GoogleOAuthFailure && error.diagnostic) {
         console.warn({ event: 'iqra_google_sign_in_failed', requestId, ...error.diagnostic });
       }
+      if (reading && error instanceof LedgerFailure) {
+        const detail = error.detail;
+        if (detail.code === 'too_large') {
+          return Response.json({ error: detail.code, message: detail.code, maxBytes: detail.maxBytes }, { status: 413, headers });
+        }
+        if (detail.code === 'rate_limited') {
+          headers.set('Retry-After', String(detail.retryAfterSec));
+          return Response.json({ error: detail.code, message: 'Reading sync rate limit exceeded',
+            limit: detail.limit, retryAfterSec: detail.retryAfterSec }, { status: 429, headers });
+        }
+      }
       const { status, code } = errorResponse(error);
+      if (reading) return Response.json({ error: code, message: code }, { status, headers });
       return Response.json({ error: code }, { status, headers });
     }
   }
@@ -182,6 +227,12 @@ export class AuthHttp {
   }
 }
 
+function queryValue(url: URL, name: string) {
+  const values = url.searchParams.getAll(name);
+  if (values.length > 1) throw badRequest();
+  return values[0];
+}
+
 function validHeader(value: string | null, max: number): string {
   if (!value || value.length > max || /[\s,]/.test(value)) throw badRequest();
   return value;
@@ -207,6 +258,7 @@ async function readJson(request: Request, maxBytes = 8192): Promise<Record<strin
       if (size > maxBytes) {
         void reader.cancel().catch(() => undefined);
         if (maxBytes === maxSupportBytes) throw new RequestFailure('payload_too_large', 413);
+        if (maxBytes === maxReadingBody) throw new LedgerFailure({ code: 'too_large', maxBytes });
         throw badRequest();
       }
       json += decoder.decode(part.value, { stream: true });
@@ -215,7 +267,7 @@ async function readJson(request: Request, maxBytes = 8192): Promise<Record<strin
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest();
     return value as Record<string, unknown>;
   } catch (error) {
-    if (error instanceof RequestFailure) throw error;
+    if (error instanceof RequestFailure || error instanceof LedgerFailure) throw error;
     throw badRequest();
   } finally {
     reader.releaseLock();
@@ -291,6 +343,8 @@ function errorResponse(error: unknown) {
       case 'bad_request': return { code, status: 400 };
       case 'consent_required': return { code, status: 409 };
       case 'not_found': return { code, status: 404 };
+      case 'reset_required': return { code, status: 410 };
+      case 'feature_disabled':
       case 'account_suspended': return { code, status: 403 };
       case 'session_revoked':
       case 'token_expired': return { code, status: 401 };

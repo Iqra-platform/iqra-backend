@@ -77,6 +77,7 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
       { switches: { 'session.maxDevices': false } },
       { limits: { free: { 'session.maxDevices': 0 } } },
       { limits: { free: { 'usage.thresholds': [101] } } },
+      { limits: { free: { 'readingSync.checkpointIntervalDays': 8 } } },
       { limits: { guest: { 'session.maxDevices': 3 } } },
     ]) {
       const request = await signed(JSON.stringify({ ...invalid, reason: 'synthetic validation' }));
@@ -84,14 +85,21 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
     }
     expect(await control.read()).toEqual(initial);
 
-    const plans = JSON.stringify({ limits: { free: { 'session.maxDevices': 4 } }, reason: 'synthetic limit' });
-    const premium = JSON.stringify({ limits: { subscriber: { 'session.maxDevices': 8 } }, reason: 'synthetic limit' });
+    const plans = JSON.stringify({
+      limits: { free: { 'session.maxDevices': 4, 'readingSync.checkpointIntervalDays': 2 } }, reason: 'synthetic limit',
+    });
+    const premium = JSON.stringify({
+      limits: { subscriber: { 'session.maxDevices': 8, 'readingSync.checkpointIntervalDays': 3 } }, reason: 'synthetic limit',
+    });
     const replies = await Promise.all([input, plans, premium].map(async body => worker.fetch(await signed(body), config)));
     expect(replies.map(reply => reply.status)).toEqual([204, 204, 204]);
     await evictDurableObject(control);
     expect(await control.read()).toEqual({
       switches: { 'sync.enabled': false },
-      limits: { free: { 'session.maxDevices': 4 }, subscriber: { 'session.maxDevices': 8 } },
+      limits: {
+        free: { 'session.maxDevices': 4, 'readingSync.checkpointIntervalDays': 2 },
+        subscriber: { 'session.maxDevices': 8, 'readingSync.checkpointIntervalDays': 3 },
+      },
     });
     cacheTime += 59_999;
     expect(await cached()).toEqual(initial);

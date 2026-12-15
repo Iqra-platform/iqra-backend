@@ -1,4 +1,5 @@
 import type { GoogleToken } from '../../core/types';
+import { checkpointFileNamePattern } from '../../core/checkpoint-file';
 
 const files = 'https://www.googleapis.com/drive/v3/files';
 const maxDeletes = 20;
@@ -27,7 +28,7 @@ export class GoogleAppDataDeletion {
         if (typeof file.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(file.id) || typeof file.name !== 'string') {
           throw new Error('Invalid Drive app data entry');
         }
-        if (!syncFile.test(file.name)) continue;
+        if (!syncFile.test(file.name) && !checkpointFileNamePattern.test(file.name)) continue;
         if (deleted === maxDeletes) return false;
         const removed = await this.call(new URL(files + '/' + file.id), token, 'DELETE');
         if (!removed.ok && removed.status !== 404) throw new Error('Failed to delete Drive app data');

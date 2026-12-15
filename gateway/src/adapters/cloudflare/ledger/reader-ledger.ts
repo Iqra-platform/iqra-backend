@@ -18,13 +18,29 @@ import { BudgetLimitFailure, SqliteUsage } from './usage-repository';
 import { SqliteProtection } from './protection-repository';
 import { LedgerAlarm } from './alarm';
 import { QueueEventSink } from '../queue/producer';
-import { AccountDeletion, deletionProvider, type ProviderEnv } from './deletion';
+import { AccountDeletion, deletionProvider, refreshAppDataGrant, type ProviderEnv } from './deletion';
 import { exportLedger, readSummary } from './reader-admin';
 import type { AdminDelivery, ReaderCommand } from '../../../core/account-admin';
+import { canonicalJson } from '../../../core/reading-order';
+import { checkpointSettings } from '../../../core/checkpoint-time';
+import { readingCheckpointCodec, readingCursorCodec, readingRecordCodec } from '../../crypto/reading-content';
+import { migrateCheckpointJobs, SqliteCheckpointJobs } from './checkpoint-jobs';
+import { SqliteReadingJournal } from './reading-journal';
+import { migrateReadingJournal } from './reading-schema';
+import { CheckpointAlarm } from './checkpoint-alarm';
+import { EncryptedCheckpointFile } from './checkpoint-file';
+import { GoogleCheckpointDrive } from '../../google/checkpoint-drive';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
+const readingSnapshotTtl = 15 * 60_000;
+const readingPageBytes = 2_097_152;
 const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+async function readingConfigVersion(settings: ControlSnapshot) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(settings)));
+  return base64url.encode(new Uint8Array(hash));
+}
 
 type Account = {
   account_id: string; rk: string; email: string; name: string | null; picture: string | null; created_at: number;
@@ -39,7 +55,8 @@ type Session = {
 
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
 
-type ReaderLedgerEnv = ProviderEnv & { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent> };
+type ReaderLedgerEnv = ProviderEnv & { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent>;
+  READING_SYNC_POC_READER_KEY?: string; READING_CONTENT_KEY_v1?: string };
 
 export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly sql = this.ctx.storage.sql;
@@ -55,6 +72,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     account: () => this.account(),
     provider: () => deletionProvider(this.env),
   });
+  private readonly checkpoint = this.buildReadingCheckpoint();
   private readonly maintenance = this.env.CP_INBOX && new LedgerAlarm({
     storage: this.ctx.storage,
     usage: this.usage,
@@ -69,6 +87,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     },
     waitUntil: write => this.ctx.waitUntil(write),
     deletion: this.deletion,
+    checkpoint: this.checkpoint,
     afterErase: () => {
       this.recent.clear();
       this.freeRequests.clear();
@@ -76,16 +95,208 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       migrate(this.ctx.storage);
     },
   });
+  private readonly readingMaintenance = !this.maintenance && this.checkpoint && new LedgerAlarm({
+    storage: this.ctx.storage, usage: this.usage, account: () => this.account(),
+    eventId: now => this.eventId(now), flushFree: () => {}, freeFlushed: () => {}, expireAccount: () => {},
+    checkpoint: this.checkpoint, waitUntil: write => this.ctx.waitUntil(write),
+  });
   private syncChecks = { minute: -1, count: 0 };
 
   constructor(ctx: DurableObjectState, env: ReaderLedgerEnv) {
     super(ctx, env);
     migrate(ctx.storage);
-    if (this.maintenance) ctx.storage.transactionSync(() => this.maintenance?.schedule());
+    if (this.checkpoint) this.migrateReading();
+    const alarm = this.maintenance || this.readingMaintenance;
+    if (alarm) ctx.storage.transactionSync(() => alarm.schedule());
   }
 
   async alarm(): Promise<void> {
-    await this.maintenance?.run();
+    await (this.maintenance || this.readingMaintenance || undefined)?.run();
+  }
+
+  async appendReading(reference: SessionReference, body: unknown, appliedCursor?: string) {
+    const contentKey = this.readingKey();
+    if (!contentKey) return fail('not_found');
+    const settings = await this.settings();
+    const verify = () => this.checkReadingSession(reference, settings);
+    try {
+      const account = verify();
+      const generation = account.account_id;
+      const scope = { reader: account.rk, generation };
+      const [codec, configVersion, applied] = await Promise.all([
+        readingRecordCodec(contentKey, scope),
+        readingConfigVersion(settings),
+        appliedCursor ? readingCursorCodec(contentKey, scope).then(cursors =>
+          cursors.decode(appliedCursor).catch(() => undefined)) : undefined,
+      ]);
+      verify();
+      const journal = new SqliteReadingJournal(this.ctx.storage, codec);
+      const jobs = new SqliteCheckpointJobs(this.ctx.storage, () => this.sql.exec<{ generation: string; revision: number }>(
+        'SELECT generation,head AS revision FROM sync_state WHERE id=1 AND generation=?', generation,
+      ).toArray()[0]);
+      this.ctx.storage.transactionSync(() => {
+        this.migrateReading();
+        journal.initialize(generation);
+      });
+      const now = Date.now();
+      const readLimit = (key: LimitKey) => this.numericLimit(account.plan, key, now, settings);
+      const result = await journal.append(generation, reference.iid, body, now, {
+        maxBatchOps: readLimit('readingSync.maxBatchOps'), maxBatchBytes: readLimit('readingSync.maxBatchBytes'),
+        latestModifiedAt: now + minuteMs, opsPerMinute: readLimit('readingSync.appendOpsPerMinute'),
+        opsPerDay: readLimit('readingSync.appendOpsPerDay'),
+      }, {
+        assertAuthorized: verify,
+        afterWrite: () => {
+          jobs.markDirty(account.rk, now, checkpointSettings(account.plan, settings));
+          (this.maintenance || this.readingMaintenance || undefined)?.schedule();
+        },
+      });
+      return { ok: true as const, data: { ...result, configVersion,
+        needsSync: (applied?.kind === 'pull' ? applied.after : 0) < result.revision } };
+    } catch (error) {
+      if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
+      throw error;
+    }
+  }
+
+  async readReading(reference: SessionReference, input: {
+    kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
+  }) {
+    const contentKey = this.readingKey();
+    if (!contentKey) return fail('not_found');
+    const settings = await this.settings();
+    try {
+      const account = this.checkReadingSession(reference, settings);
+      const counted = await this.countSyncCheck({ sid: reference.sid, installId: reference.iid,
+        requestId: input.requestId, limitsVersion: 0, now: Date.now() });
+      if (!counted.ok) return counted;
+      const generation = account.account_id;
+      const scope = { reader: account.rk, generation };
+      const [recordCodec, cursors] = await Promise.all([
+        readingRecordCodec(contentKey, scope), readingCursorCodec(contentKey, scope),
+      ]);
+      const cursor = input.cursor === undefined ? undefined : await cursors.decode(input.cursor);
+      const applied = input.applied === input.cursor ? cursor : input.applied === undefined
+        ? undefined : await cursors.decode(input.applied).catch(() => undefined);
+      this.checkReadingSession(reference, settings);
+      const journal = new SqliteReadingJournal(this.ctx.storage, recordCodec);
+      this.ctx.storage.transactionSync(() => {
+        this.migrateReading();
+        journal.initialize(generation);
+      });
+      const bounds = { count: input.limit, bytes: readingPageBytes };
+      const snapshot = async () => {
+        if (cursor && cursor.kind !== 'snapshot') throw new LedgerFailure({ code: 'reset_required' });
+        const page = await journal.snapshot(generation, cursor, bounds, Date.now(), readingSnapshotTtl);
+        return { records: page.records, revision: page.revision, hasMore: page.hasMore, nextCursor: await cursors.encode(page.next) };
+      };
+      const pull = async () => {
+        if (cursor?.kind !== 'pull') throw new LedgerFailure({ code: 'reset_required' });
+        const page = await journal.pull(generation, cursor, bounds);
+        return { changes: page.changes, hasMore: page.hasMore, nextCursor: await cursors.encode(page.next) };
+      };
+      const [body, configVersion] = await Promise.all([
+        input.kind === 'pull' ? pull() : snapshot(),
+        readingConfigVersion(settings),
+      ]);
+      this.checkReadingSession(reference, settings);
+      const { head } = this.sql.exec<{ head: number }>('SELECT head FROM sync_state WHERE id=1 AND generation=?', generation).one();
+      return { ok: true as const, data: { body, head, needsSync: (applied?.kind === 'pull' ? applied.after : 0) < head,
+        configVersion } };
+    } catch (error) {
+      if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
+      throw error;
+    }
+  }
+
+  private readingKey() {
+    const reader = this.env.READING_SYNC_POC_READER_KEY;
+    return reader && this.ctx.id.name === reader ? this.env.READING_CONTENT_KEY_v1 : undefined;
+  }
+
+  private checkReadingSession(reference: SessionReference, settings: ControlSnapshot) {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) throw new LedgerFailure({ code: 'session_revoked' });
+    const denied = this.featureDenied(account, 'sync.enabled', settings, now);
+    if (denied) throw new LedgerFailure(denied);
+    return account;
+  }
+
+  private migrateReading() {
+    migrateReadingJournal(this.sql);
+    migrateCheckpointJobs(this.sql);
+  }
+
+  private readingAccount() {
+    const account = this.account();
+    if (!account || account.state === 'deleting' || account.state === 'blocked'
+      || account.rk !== this.env.READING_SYNC_POC_READER_KEY || this.deletion.revocationPending()) return undefined;
+    return account;
+  }
+
+  private buildReadingCheckpoint() {
+    const { READING_CONTENT_KEY_v1: key, READING_SYNC_POC_READER_KEY: reader, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_KEY_v1 } = this.env;
+    if (!key || !reader || reader !== this.ctx.id.name || !GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET || !TOKEN_KEY_v1) return undefined;
+    const jobs = new SqliteCheckpointJobs(this.ctx.storage, () => this.sql.exec<{ generation: string; revision: number }>(
+      'SELECT generation,head AS revision FROM sync_state WHERE id=1',
+    ).toArray()[0]);
+    return new CheckpointAlarm({
+      jobs,
+      settings: this.settings,
+      account: () => this.readingAccount(),
+      token: async () => {
+        const settings = await this.settings();
+        this.checkCheckpointAccess(settings);
+        return refreshAppDataGrant(this.sql, this.env);
+      },
+      file: async maxBytes => {
+        const settings = await this.settings();
+        const account = this.checkCheckpointAccess(settings);
+        const codec = await readingCheckpointCodec(key, { reader, generation: account.account_id });
+        const drive = new GoogleCheckpointDrive(async (url, init) => {
+          const current = this.checkCheckpointAccess(settings);
+          if (current.account_id !== account.account_id) throw new LedgerFailure({ code: 'reset_required' });
+          const now = Date.now();
+          // Google distinguishes a list search, a media download and a write. Reserve each before sending it.
+          const uri = new URL(String(url));
+          const driveUnits = uri.searchParams.has('spaces') ? 100 : uri.searchParams.get('alt') === 'media' ? 200 : 50;
+          const installId = 'reading-checkpoint';
+          const estimate = { driveUnits, bytes: 0 };
+          const thresholds = resolveLimit('usage.thresholds', current.plan, settings, this.override('usage.thresholds', now));
+          const reservation = this.ctx.storage.transactionSync(() => {
+            try {
+              return this.usage.reserve({ kind: 'reading.checkpoint', estimate }, installId, now,
+                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : []);
+            } catch (error) {
+              if (!(error instanceof BudgetLimitFailure)) throw error;
+              this.recordBudgetHit(current, error.observation, 'reading.checkpoint', now, settings);
+              return error;
+            }
+          });
+          if (reservation instanceof BudgetLimitFailure) throw reservation;
+          try {
+            return await fetch(url, init);
+          } finally {
+            // The attempt may have reached Drive even when the network response was lost.
+            this.ctx.storage.transactionSync(() => this.usage.commit(reservation.resId, installId, estimate));
+          }
+        });
+        return new EncryptedCheckpointFile(drive, codec, maxBytes);
+      },
+      readAt: async (generation, revision, maxBytes) => {
+        const journal = new SqliteReadingJournal(this.ctx.storage, await readingRecordCodec(key, { reader, generation }));
+        return journal.readCheckpoint(generation, revision, maxBytes);
+      },
+    });
+  }
+
+  private checkCheckpointAccess(settings: ControlSnapshot) {
+    const account = this.readingAccount();
+    if (!account) throw new LedgerFailure({ code: 'session_revoked' });
+    const denied = this.featureDenied(account, 'sync.enabled', settings, Date.now());
+    if (denied) throw new LedgerFailure(denied);
+    return account;
   }
 
   async signIn(rk: string, input: SignInInput): Promise<LedgerReply<SessionResult>> {

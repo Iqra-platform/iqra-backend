@@ -54,3 +54,4 @@ The [Control Plane Dev runbook](docs/control-plane-dev.md) describes container c
 The [E6.2 ingest handoff](docs/work-in-progress/48-e6-2-ingest/README.md) covers the signed event API, versioned schemas, PostgreSQL projections, and partial-batch verification.
 
 The [E6.3 settings handoff](docs/work-in-progress/50-e6-3-admin-settings/README.md) documents the dashboard flow from validation and audit to Gateway confirmation.
+The [E3 runtime handoff](docs/work-in-progress/46-reading-ledger-poc-runtime/README.md) follows an authenticated reading edit through SQLite and the Alarm to an encrypted checkpoint.

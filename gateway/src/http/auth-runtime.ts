@@ -7,6 +7,7 @@ import { GoogleOAuth } from '../adapters/google/oauth';
 import { GoogleSignIn } from '../core/auth/google-sign-in';
 import { AuthHttp } from './auth';
 import { supportClient, type SupportEnv } from './support';
+import { LedgerFailure } from '../core/types';
 
 export type AuthEnv = SupportEnv & {
   READER_LEDGER?: DurableObjectNamespace<ReaderLedger>;
@@ -18,6 +19,7 @@ export type AuthEnv = SupportEnv & {
   GOOGLE_CLIENT_SECRET?: string;
   ROUTING_SECRET?: string;
   TOKEN_KEY_v1?: string;
+  READING_SYNC_POC_READER_KEY?: string;
   JWT_ED25519_v1?: string;
   JWT_ED25519_PUBLIC_KEYS?: string;
   AUTH_JWT_ISSUER?: string;
@@ -60,7 +62,22 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     grantCrypto: new WebCrypto(new Map([[1, grantKey]])), grantKeyVersion: 1,
     redirectUris: { web, android: env.AUTH_ANDROID_REDIRECT_URIS ? list(env.AUTH_ANDROID_REDIRECT_URIS) : [] },
   });
-  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web), support: supportClient(env) }, env.AUTH_GOOGLE_DIAGNOSTICS === 'true');
+  const reader = env.READING_SYNC_POC_READER_KEY;
+  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web), support: supportClient(env),
+    appendReading: reader ? async (identity, body, applied) => {
+      if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
+      const reply = await namespace.getByName(identity.rk).appendReading(identity, body, applied);
+      if (!reply.ok) throw new LedgerFailure(reply.error);
+      const { accepted, revision, needsSync, configVersion } = reply.data;
+      return { body: { accepted, revision }, head: revision, needsSync, configVersion };
+    } : undefined,
+    reading: reader ? async (identity, input) => {
+      if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
+      const reply = await namespace.getByName(identity.rk).readReading(identity, input);
+      if (!reply.ok) throw new LedgerFailure(reply.error);
+      return reply.data;
+    } : undefined,
+  }, env.AUTH_GOOGLE_DIAGNOSTICS === 'true');
 }
 
 function list(value: string) {
