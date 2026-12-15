@@ -63,6 +63,13 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
   });
   const reader = env.READING_SYNC_POC_READER_KEY;
   return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web),
+    appendReading: reader ? async (identity, body, applied) => {
+      if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
+      const reply = await namespace.getByName(identity.rk).appendReading(identity, body, applied);
+      if (!reply.ok) throw new LedgerFailure(reply.error);
+      const { accepted, revision, needsSync, configVersion } = reply.data;
+      return { body: { accepted, revision }, head: revision, needsSync, configVersion };
+    } : undefined,
     reading: reader ? async (identity, input) => {
       if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
       const reply = await namespace.getByName(identity.rk).readReading(identity, input);

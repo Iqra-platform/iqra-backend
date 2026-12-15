@@ -25,6 +25,7 @@ it('bootstraps and pulls encrypted reading edits on a second device using the no
   const jwt = new AccessJwt({ issuer, audience, signing: { kid: 'v1', key: privateKey },
     verification: new Map([['v1', publicKey]]) });
   const token = await jwt.issue(reader);
+  const writerToken = await jwt.issue(writer);
   const workerEnv = {
     READER_LEDGER: env.READER_LEDGER, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
     AUTH_JWT_ISSUER: issuer, AUTH_JWT_AUDIENCE: audience, GOOGLE_CLIENT_ID: 'fixture', GOOGLE_CLIENT_SECRET: 'fixture',
@@ -38,19 +39,34 @@ it('bootstraps and pulls encrypted reading edits on a second device using the no
   }), workerEnv);
   const bootstrap = '/v1/sync/bootstrap';
   const changes = '/v1/sync/changes';
+  const options = await gateway.fetch(new Request(issuer + changes, { method: 'OPTIONS',
+    headers: { Origin: origin, 'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'authorization,content-type' },
+  }), workerEnv);
+  expect(options.status).toBe(204);
+  expect(options.headers.get('Access-Control-Allow-Methods')).toContain('POST');
   const blank = await get(bootstrap);
   expect(blank.status).toBe(200);
   const empty = await blank.json<{ nextCursor: string; records: unknown[] }>();
   expect(empty.records).toEqual([]);
   expect(blank.headers.get('Cache-Control')).toBe('no-store');
 
+  const modifiedAt = Date.now();
   const append = async (page: number) => {
-    const reply = await stub.appendReading(writer, { operations: [{
+    const operations = [{
       opId: '018fd313-0654-7562-b346-00000000000' + page,
-      bookId: sub, recordId: sub, modifiedAt: Date.now() + page,
+      bookId: sub, recordId: sub, modifiedAt: modifiedAt + page,
       kind: 'position', deleted: false, payload: { format: 'pdf', page },
-    }] });
-    expect(reply).toMatchObject({ ok: true, data: { revision: page } });
+    }];
+    const reply = await gateway.fetch(new Request(issuer + changes, {
+      method: 'POST', headers: { Origin: origin, Authorization: 'Bearer ' + writerToken,
+        'Iqra-Install-Id': writer.iid, 'Iqra-App-Version': '2.0.0', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operations }),
+    }), workerEnv);
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get('X-Iqra-Sync-Revision')).toBe(String(page));
+    expect(reply.headers.get('Iqra-Config-Version')).toBeTruthy();
+    expect(await reply.json()).toEqual({ accepted: [operations[0].opId], revision: page });
   };
   await append(1);
   await append(2);
@@ -62,6 +78,7 @@ it('bootstraps and pulls encrypted reading edits on a second device using the no
   const body = await first.json<{ nextCursor: string; changes: unknown[]; hasMore: boolean }>();
   expect(body).toMatchObject({ changes: [{ rev: 1, payload: { page: 1 }, writerId: writer.iid }], hasMore: true });
 
+  await append(3);
   await append(3);
   const second = await (await get(changes + '?limit=1&after=' + body.nextCursor)).json<typeof body>();
   expect(second).toMatchObject({ changes: [{ rev: 2, payload: { page: 2 } }], hasMore: false });

@@ -3,7 +3,7 @@ import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger
 import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
-import { LedgerFailure } from '../core/types';
+import { LedgerFailure, type AppendResult } from '../core/types';
 import { GoogleOAuthFailure } from '../ports/services';
 
 type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
@@ -16,6 +16,7 @@ const routes = new Map([
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
   ['/v1/sync/changes', 'GET'], ['/v1/sync/bootstrap', 'GET'],
 ]);
+const maxReadingBody = 1_048_576;
 
 export function sessionMethod(path: string) {
   return routes.get(path) ?? (deviceRoute.test(path) ? 'DELETE' : undefined);
@@ -35,6 +36,9 @@ type Dependencies = {
   reading?: (identity: SessionIdentity, input: {
     kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
   }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
+  appendReading?: (identity: SessionIdentity, body: unknown, applied?: string) => Promise<{
+    body: AppendResult; head: number; needsSync: boolean; configVersion: string;
+  }>;
 };
 
 export class AuthHttp {
@@ -45,6 +49,8 @@ export class AuthHttp {
     const path = url.pathname;
     const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const method = sessionMethod(path);
+    const append = path === '/v1/sync/changes' && this.deps.appendReading;
+    const methods = append ? 'GET, POST' : method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
     const origin = request.headers.get('Origin');
@@ -60,15 +66,16 @@ export class AuthHttp {
       if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
       if (request.method === 'OPTIONS') {
         const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
-        if (!origin || request.headers.get('Access-Control-Request-Method') !== method
+        const requestedMethod = request.headers.get('Access-Control-Request-Method');
+        if (!origin || (requestedMethod !== method && !(append && requestedMethod === 'POST'))
           || requestedHeaders.some(header => !allowHeaders.includes(header.trim().toLowerCase()))) throw forbidden();
-        headers.set('Access-Control-Allow-Methods', method);
+        headers.set('Access-Control-Allow-Methods', methods!);
         headers.set('Access-Control-Allow-Headers', allowHeaders.join(', '));
         headers.set('Access-Control-Max-Age', '600');
         return new Response(null, { status: 204, headers });
       }
-      if (request.method !== method) {
-        headers.set('Allow', method);
+      if (request.method !== method && !(append && request.method === 'POST')) {
+        headers.set('Allow', methods!);
         return new Response(null, { status: 405, headers });
       }
 
@@ -81,16 +88,20 @@ export class AuthHttp {
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
       if (reading) {
+        const writing = append && request.method === 'POST';
         const kind = path.endsWith('/changes') ? 'pull' : 'snapshot';
         const cursor = queryValue(url, kind === 'pull' ? 'after' : 'cursor');
         const applied = request.headers.get('X-Iqra-Applied-Cursor') ?? undefined;
         const requestedLimit = queryValue(url, 'limit');
-        if ((kind === 'pull' && !cursor) || (cursor !== undefined && (!cursor || cursor.length > 4096))
+        if ((!writing && kind === 'pull' && !cursor) || (cursor !== undefined && (!cursor || cursor.length > 4096))
           || (applied !== undefined && (!applied || applied.length > 4096))
           || (requestedLimit !== undefined && (!/^[0-9]{1,3}$/.test(requestedLimit)
             || Number(requestedLimit) < 1 || Number(requestedLimit) > 200))) throw badRequest();
-        const result = await this.deps.reading!(identity, { kind, cursor, applied,
-          limit: requestedLimit === undefined ? 50 : Number(requestedLimit), requestId });
+        if (writing && url.search) throw badRequest();
+        const result = writing
+          ? await append(identity, await readJson(request, maxReadingBody), applied)
+          : await this.deps.reading!(identity, { kind, cursor, applied,
+            limit: requestedLimit === undefined ? 50 : Number(requestedLimit), requestId });
         headers.set('X-Iqra-Sync-Revision', String(result.head));
         headers.set('X-Iqra-Need-Sync', String(result.needsSync));
         headers.set('Iqra-Config-Version', result.configVersion);
@@ -124,6 +135,9 @@ export class AuthHttp {
       }
       if (reading && error instanceof LedgerFailure) {
         const detail = error.detail;
+        if (detail.code === 'too_large') {
+          return Response.json({ error: detail.code, message: detail.code, maxBytes: detail.maxBytes }, { status: 413, headers });
+        }
         if (detail.code === 'rate_limited') {
           headers.set('Retry-After', String(detail.retryAfterSec));
           return Response.json({ error: detail.code, message: 'Reading sync rate limit exceeded',
@@ -203,7 +217,7 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
+async function readJson(request: Request, maxBytes = 8192): Promise<Record<string, unknown>> {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' || !request.body) {
     throw badRequest();
   }
@@ -216,8 +230,9 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > 8192) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => undefined);
+        if (maxBytes === maxReadingBody) throw new LedgerFailure({ code: 'too_large', maxBytes });
         throw badRequest();
       }
       json += decoder.decode(part.value, { stream: true });
@@ -225,7 +240,8 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     const value: unknown = JSON.parse(json + decoder.decode());
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest();
     return value as Record<string, unknown>;
-  } catch {
+  } catch (error) {
+    if (error instanceof LedgerFailure) throw error;
     throw badRequest();
   } finally {
     reader.releaseLock();

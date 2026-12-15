@@ -37,6 +37,11 @@ const readingSnapshotTtl = 15 * 60_000;
 const readingPageBytes = 2_097_152;
 const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
+async function readingConfigVersion(settings: ControlSnapshot) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(settings)));
+  return base64url.encode(new Uint8Array(hash));
+}
+
 type Account = {
   account_id: string; rk: string; email: string; name: string | null; picture: string | null; created_at: number;
   plan: Plan; state: AccountState; state_until: number | null; state_reason: string | null;
@@ -109,7 +114,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     await (this.maintenance || this.readingMaintenance || undefined)?.run();
   }
 
-  async appendReading(reference: SessionReference, body: unknown) {
+  async appendReading(reference: SessionReference, body: unknown, appliedCursor?: string) {
     const contentKey = this.readingKey();
     if (!contentKey) return fail('not_found');
     const settings = await this.settings();
@@ -117,7 +122,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     try {
       const account = verify();
       const generation = account.account_id;
-      const codec = await readingRecordCodec(contentKey, { reader: account.rk, generation });
+      const scope = { reader: account.rk, generation };
+      const [codec, configVersion, applied] = await Promise.all([
+        readingRecordCodec(contentKey, scope),
+        readingConfigVersion(settings),
+        appliedCursor ? readingCursorCodec(contentKey, scope).then(cursors =>
+          cursors.decode(appliedCursor).catch(() => undefined)) : undefined,
+      ]);
       verify();
       const journal = new SqliteReadingJournal(this.ctx.storage, codec);
       const jobs = new SqliteCheckpointJobs(this.ctx.storage, () => this.sql.exec<{ generation: string; revision: number }>(
@@ -140,7 +151,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
           (this.maintenance || this.readingMaintenance || undefined)?.schedule();
         },
       });
-      return { ok: true as const, data: result };
+      return { ok: true as const, data: { ...result, configVersion,
+        needsSync: (applied?.kind === 'pull' ? applied.after : 0) < result.revision } };
     } catch (error) {
       if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
       throw error;
@@ -183,14 +195,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         const page = await journal.pull(generation, cursor, bounds);
         return { changes: page.changes, hasMore: page.hasMore, nextCursor: await cursors.encode(page.next) };
       };
-      const [body, configHash] = await Promise.all([
+      const [body, configVersion] = await Promise.all([
         input.kind === 'pull' ? pull() : snapshot(),
-        crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(settings))),
+        readingConfigVersion(settings),
       ]);
       this.checkReadingSession(reference, settings);
       const { head } = this.sql.exec<{ head: number }>('SELECT head FROM sync_state WHERE id=1 AND generation=?', generation).one();
       return { ok: true as const, data: { body, head, needsSync: (applied?.kind === 'pull' ? applied.after : 0) < head,
-        configVersion: base64url.encode(new Uint8Array(configHash)) } };
+        configVersion } };
     } catch (error) {
       if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
       throw error;
