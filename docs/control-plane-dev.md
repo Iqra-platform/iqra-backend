@@ -52,3 +52,11 @@ Before configuring live Gateway calls, approve a caller that can obtain a Google
 The packaged fixture verifies the application with synthetic data before any IAM or network configuration is applied. It boots with 512 MiB and one CPU, checks readiness, submits a signed identity event twice, checks denial for unsigned support requests, and submits the same signed support request twice to confirm one receipt. Run with the exact local image tag in IQRA_TEST_CONTAINER_IMAGE. This test covers the application container, PostgreSQL, and HMAC. The hosted IAM invocation and real device behavior still need Dev verification.
 
 The local candidate `iqra-control-plane:local-reader-dev` used Linux amd64, UID 10001 and image index `sha256:44da54cc05dfff91816799c9e87b92336345191e9fa416d7390139c0c71961c7`. It passed the packaged smoke with a new synthetic account and PostgreSQL. The local index is for verification. Record the destination digest separately after authorized publication.
+
+## Reading sync candidate on Gateway Dev
+
+On 15 December 2026, Gateway Dev version `3caf45da-1080-4300-993d-dfacc07b7034` from `7051d5e` received 100% of traffic under deployment `b72c0915-5d41-4079-9b28-5758b9b2c51e`. The version upload preserved the existing Cloudflare Access configuration, all 15 bindings, three Durable Object namespace IDs, and the `governor-v1` migration tag. The prior rollback version is `2b4f593a-3210-4b9d-a5ab-173f38009c17`. Rollback switches code versions and cannot undo stored writes.
+
+The combined source passed 106 Gateway tests, type checking, lint, and a Wrangler dry run. A hosted smoke confirmed anonymous Access redirects, service-token health returns 200, reader profile requires an Iqra session, and the settings route rejects GET. Reading sync returns 404 until the Dev reader allowlist and encryption secret are configured. The local two-session HTTP fixture covers append, replay, bootstrap and pull against SQLite. Hosted sync still needs the selected disposable reader and a reader app candidate. Keep the reader key and encryption secret out of Git and logs.
+
+The earlier Settings smoke changed the Free backup interval from one day to two and restored one day. Both Cloud Run PUTs returned 204 and each operation had matching requested and applied audit events in Neon. The applied events require a signed Gateway receipt.
