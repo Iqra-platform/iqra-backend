@@ -62,3 +62,9 @@ The combined source passed 106 Gateway tests, type checking, lint, and a Wrangle
 The earlier Settings smoke changed the Free backup interval from one day to two and restored one day. Both Cloud Run PUTs returned 204 and each operation had matching requested and applied audit events in Neon. The applied events require a signed Gateway receipt.
 
 The gateway pilot version `4b82b8a9-7a1a-43d0-9184-4d0b990d9ea5` was promoted under `b4f32d6c-95e5-41f6-9aa7-32830b56cd43` with the designated single-reader binding and the Dev checkpoint encryption key. The prior version remains the code rollback target. Verified Access redirect for anonymous calls, service health, session enforcement on bootstrap, and a successful empty revision-zero bootstrap with the signed-in designated pilot. Live edits and the Drive checkpoint still require a synthetic-book rehearsal.
+
+## Manual Dev checkpoint
+
+An authenticated owner can request a backup from the Dev admin dashboard. The Control Plane records the reason and request ID in the audit log and signs a request to the Gateway. The Gateway selects the configured single-reader pilot and moves its pending checkpoint to the next alarm invocation. A clean reader needs no upload. An active upload or retry continues with its original cutoff and retry time. The status response shows the journal head, confirmed backup revision, next wake time, and retry count without exposing the Drive file ID or contents.
+
+Gateway Dev version `c18e4c47-05ef-45cf-bd1b-9c7906414cc5` was deployed under `fe86505b-b02b-47dd-86b9-780d141efaad`. The approved direct service request returned 202. A read-only check of the persisted ledger showed head 6, checkpoint revision 6, a populated Drive receipt and zero retries. The daily timer requires a later dirty revision to exercise its scheduled run.

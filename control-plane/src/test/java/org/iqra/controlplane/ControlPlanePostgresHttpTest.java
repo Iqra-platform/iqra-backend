@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Base64;
+import java.util.Map;
 import java.util.UUID;
 import liquibase.Contexts;
 import liquibase.LabelExpression;
@@ -207,6 +208,42 @@ class ControlPlanePostgresHttpTest {
         var headers = new HttpHeaders();
         headers.set("Cf-Access-Jwt-Assertion", token);
         return body(http.exchange("/admin/switches", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+    }
+
+    @Test
+    void manualCheckpointRequiresOwnerAndAuditsOneRetriedRequest() throws Exception {
+        when(access.decode("checkpoint-owner")).thenReturn(Jwt.withTokenValue("checkpoint-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        when(access.decode("checkpoint-support")).thenReturn(Jwt.withTokenValue("checkpoint-support").header("alg", "RS256")
+                .claim("email", "support@example.com").build());
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Idempotency-Key", "51c884b2-6afe-4dec-a903-74e210d24600");
+        headers.set("Cf-Access-Jwt-Assertion", "checkpoint-support");
+        assertEquals(403, http.postForEntity("/admin/checkpoint",
+                new HttpEntity<>(Map.of("reason", "Synthetic checkpoint"), headers), JsonNode.class).getStatusCode().value());
+        assertEquals(0, scalar("SELECT count(*) FROM iqra.audit_log WHERE target_type='reading_checkpoint'"));
+        headers.set("Cf-Access-Jwt-Assertion", "checkpoint-owner");
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> queued = mock(java.net.http.HttpResponse.class);
+        when(queued.statusCode()).thenReturn(202);
+        when(queued.body()).thenReturn("""
+                {"revision":6,"backedUpRevision":0,"nextRunAt":1000,"failures":0,"outcome":"accepted"}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var forwarded = new java.util.ArrayList<JsonNode>();
+        when(gateway.send(eq("POST"), eq("/internal/checkpoint"), any(byte[].class))).thenAnswer(call -> {
+            forwarded.add(json.readTree((byte[]) call.getArgument(2)));
+            return queued;
+        });
+        var request = new HttpEntity<>(Map.of("reason", "Synthetic checkpoint"), headers);
+        assertEquals(202, http.postForEntity("/admin/checkpoint", request, JsonNode.class).getStatusCode().value());
+        assertEquals(202, http.postForEntity("/admin/checkpoint", request, JsonNode.class).getStatusCode().value());
+        assertEquals(409, http.postForEntity("/admin/checkpoint",
+                new HttpEntity<>(Map.of("reason", "Changed reason"), headers), JsonNode.class).getStatusCode().value());
+        assertEquals(2, forwarded.size());
+        assertEquals(forwarded.get(0), forwarded.get(1));
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='checkpoint.requested'"));
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='checkpoint.acknowledged'"));
     }
 
     private ResponseEntity<JsonNode> updateSettings(String token, String key, int value) {

@@ -42,7 +42,7 @@ public final class GatewayClient {
 
     public HttpResponse<byte[]> send(String method, String path, byte[] body)
             throws java.io.IOException, InterruptedException {
-        if (!path.matches("/internal/(switches|readers/[A-Za-z0-9_-]{22}(/[A-Za-z0-9_/-]+)?)")) {
+        if (!path.matches("/internal/(switches|checkpoint|readers/[A-Za-z0-9_-]{22}(/[A-Za-z0-9_/-]+)?)")) {
             throw new IllegalArgumentException("Unsupported Gateway control path");
         }
         byte[] payload = body.clone();
