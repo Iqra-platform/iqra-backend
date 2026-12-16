@@ -71,7 +71,7 @@ function stub(clock = () => start, options: { wrongAudience?: boolean; redirect?
 
 const supportEnv = () => ({ ...settings, SUPPORT_ENABLED: 'true', CP_HMAC_KEY_v1: secret,
   DEV_SUPPORT_FIXTURE_ACCOUNT_IDS: fixture });
-const reader = { sub: fixture, rk: 'synthetic-routing' };
+const reader = { sub: fixture, rk: 'synthetic-routing', sid: 'fixture-session', iid: 'fixture-install' };
 
 it('authorizes exact support identities and preserves signed bytes across credential re-use and refresh', async () => {
   let time = start;
@@ -132,4 +132,24 @@ it('forwards only one original fixture account projection through the private in
   const [, request] = network.mock.calls[2];
   expect(JSON.parse(new TextDecoder().decode(request?.body as Uint8Array))).toEqual({ messages: [event] });
   expect(batch.ackAll).toHaveBeenCalledOnce();
+});
+
+it('projects the authenticated reader once before allowing private support calls', async () => {
+  const network = stub();
+  const register = vi.fn(async (identity: typeof reader): Promise<GatewayEvent> => ({
+    kind: 'account.created', id: '01J00000000000000000000001', v: 1, at: start,
+    accountId: identity.sub, createdAt: start, rk: identity.rk, email: 'fixture@example.test',
+    plan: 'free', installHash: 'fixture', netHash: null,
+  }));
+  const env = { ...supportEnv(), DEV_SUPPORT_AUTO_PROJECT: 'true', DEV_SUPPORT_FIXTURE_ACCOUNT_IDS: undefined };
+  expect(supportClient(env, () => start, network)).toBeUndefined();
+  const support = supportClient(env, () => start, network, register)!;
+  expect((await support('inbox', reader, {})).status).toBe(200);
+  expect((await support('list', reader, {})).status).toBe(200);
+  expect(register).toHaveBeenCalledTimes(1);
+  expect(network.mock.calls.map(([url]) => new URL(String(url)).pathname).slice(2)).toEqual([
+    '/internal/ingest', '/internal/support/inbox', '/internal/support/list',
+  ]);
+  expect((await support('inbox', { ...reader, sub: '910b32af-0368-4c85-9d18-d04843789575' }, {})).status).toBe(200);
+  expect(register).toHaveBeenCalledTimes(2);
 });

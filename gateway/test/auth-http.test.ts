@@ -214,6 +214,15 @@ it('persists encrypted grants and session hashes across eviction, then rotates a
   });
   expect(persisted).toEqual({ schema: 2, encrypted: true, hashLength: 32, version, eventCount: 1 });
 
+  const claims = decodeJwt(first.accessToken);
+  const reference = { sub: claims.sub!, sid: claims.sid as string, iid: claims.iid as string };
+  expect(await stub.supportRegistration(reference)).toMatchObject({
+    ok: true, data: { kind: 'account.created', accountId: reference.sub, rk },
+  });
+  expect(await stub.supportRegistration({ ...reference, sub: 'other-account' })).toMatchObject({
+    ok: false, error: { code: 'session_revoked' },
+  });
+
   await evictDurableObject(stub);
   const me = await app.me(first.accessToken);
   expect(me.status).toBe(200);
