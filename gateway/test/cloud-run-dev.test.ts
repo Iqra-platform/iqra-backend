@@ -69,7 +69,7 @@ function stub(clock = () => start, options: { wrongAudience?: boolean; redirect?
   });
 }
 
-const supportEnv = () => ({ ...settings, SUPPORT_ENABLED: 'true', SUPPORT_HMAC_KEY_v1: secret,
+const supportEnv = () => ({ ...settings, SUPPORT_ENABLED: 'true', CP_HMAC_KEY_v1: secret,
   DEV_SUPPORT_FIXTURE_ACCOUNT_IDS: fixture });
 const reader = { sub: fixture, rk: 'synthetic-routing' };
 

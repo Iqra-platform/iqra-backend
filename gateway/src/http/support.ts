@@ -10,6 +10,7 @@ export type SupportEnv = CloudRunEnv & {
   SUPPORT_ENABLED?: string;
   DEV_SUPPORT_FIXTURE_ACCOUNT_IDS?: string;
   SUPPORT_HMAC_KEY_v1?: string;
+  CP_HMAC_KEY_v1?: string;
   // A private transport must provide Cloud Run invocation authentication.
   SUPPORT_CONTROL_PLANE?: Pick<Fetcher, 'fetch'>;
 };
@@ -46,7 +47,7 @@ export function supportClient(env: SupportEnv, now = Date.now, network: typeof f
   const cloudRun = useCloudRun ? devCloudRun(env, network, now) : undefined;
   const fixtures = useCloudRun ? devFixtureAccounts(env.DEV_SUPPORT_FIXTURE_ACCOUNT_IDS) : undefined;
   const transport = useCloudRun ? cloudRun : env.SUPPORT_CONTROL_PLANE?.fetch.bind(env.SUPPORT_CONTROL_PLANE);
-  const secret = env.SUPPORT_HMAC_KEY_v1;
+  const secret = useCloudRun ? env.CP_HMAC_KEY_v1 : env.SUPPORT_HMAC_KEY_v1;
   if (env.SUPPORT_ENABLED !== 'true' || !transport || !secret || (useCloudRun && !fixtures)) return undefined;
   return async (action, identity, input) => {
     if (fixtures && !fixtures.has(identity.sub)) return Response.json({ error: 'not_found' }, { status: 404 });
