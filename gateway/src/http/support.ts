@@ -1,6 +1,6 @@
 import { canonicalServiceRequest, serviceKey, toHex } from '../adapters/crypto/service-signature';
 
-import { devCloudRun, devFixtureAccounts, type CloudRunEnv } from '../adapters/google/cloud-run';
+import { devCloudRun, devCloudRunTimeoutMs, devFixtureAccounts, type CloudRunEnv } from '../adapters/google/cloud-run';
 
 export type SupportAction = 'list' | 'detail' | 'create' | 'follow-up' | 'inbox' | 'read-inbox' | 'preferences' | 'set-preferences';
 export type SupportIdentity = { sub: string; rk: string };
@@ -60,7 +60,7 @@ export function supportClient(env: SupportEnv, now = Date.now, network: typeof f
       method: 'POST',
       body: bytes,
       redirect: 'manual',
-      signal: AbortSignal.timeout(useCloudRun ? 20_000 : 5000),
+      signal: AbortSignal.timeout(useCloudRun ? devCloudRunTimeoutMs : 5000),
       headers: { 'Content-Type': 'application/json', 'Iqra-Key-Id': 'v1', 'Iqra-Signature': 't=' + timestamp + ',v1=' + signature },
     });
   };

@@ -16,6 +16,7 @@ const iamOrigin = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAc
 const allowedPath = /^\/internal\/(?:ingest|support\/(?:list|detail|create|follow-up|inbox|read-inbox|preferences|set-preferences))$/;
 const refreshMargin = 30_000;
 const maxGoogleBody = 24 * 1024;
+export const devCloudRunTimeoutMs = 40_000;
 
 type Credential = { token: string; expiresAt: number };
 export type CloudRunFetch = (url: URL, init: RequestInit) => Promise<Response>;
@@ -84,7 +85,7 @@ export function devCloudRun(env: CloudRunEnv, network: typeof fetch = fetch, now
       || signature.get('Content-Type') !== 'application/json' || !(init.body instanceof Uint8Array)) {
       throw new Error('Unsigned Cloud Run request');
     }
-    const signal = bounded(init.signal, 20_000);
+    const signal = bounded(init.signal, devCloudRunTimeoutMs);
     const credential = await credentials(signal);
     const result = await network(url, {
       method: 'POST', body: init.body, signal, redirect: 'manual',
@@ -148,7 +149,6 @@ function bearer(token: unknown): string {
   }
   return token;
 }
-
 
 export function devFixtureAccounts(raw: string | undefined): ReadonlySet<string> | undefined {
   const ids = raw?.split(',').map(value => value.trim());
