@@ -1,9 +1,14 @@
+import { devCloudRun, devFixtureAccounts, type CloudRunEnv } from '../../google/cloud-run';
 import type { GatewayEvent } from '../../../core/types';
 import { deliveryBatchSize } from '../../../core/reporting';
 import { validCounter } from '../../../core/usage';
 import { canonicalServiceRequest, serviceKey, toHex } from '../../crypto/service-signature';
 
 type ConsumerEnv = { CP_INGEST_ORIGIN?: string; CP_HMAC_KEY_v1?: string };
+type DevConsumerEnv = CloudRunEnv & Pick<ConsumerEnv, 'CP_HMAC_KEY_v1'> & {
+  DEV_INGEST_ENABLED?: string;
+  DEV_INGEST_FIXTURE_ACCOUNT_IDS?: string;
+};
 type EventBatch = Pick<MessageBatch<GatewayEvent>, 'messages' | 'ackAll' | 'retryAll'>;
 const ingestPath = '/internal/ingest';
 const encoder = new TextEncoder();
@@ -48,6 +53,20 @@ export async function forwardEvents(batch: EventBatch, env: ConsumerEnv, request
     // The same event IDs are retained for retry or dead-letter handling.
   }
   batch.retryAll();
+}
+
+export async function forwardDevFixtureEvents(batch: EventBatch, env: DevConsumerEnv,
+  network: typeof fetch = fetch, now = Date.now) {
+  if (!batch.messages.length) return;
+  const accounts = devFixtureAccounts(env.DEV_INGEST_FIXTURE_ACCOUNT_IDS);
+  const request = env.DEV_INGEST_ENABLED === 'true' && devCloudRun(env, network, now);
+  if (!request || !accounts || batch.messages.length !== 1 || batch.messages.some(({ body }) =>
+    body?.kind !== 'account.created' || !accounts.has(body.accountId))) {
+    batch.retryAll();
+    return;
+  }
+  await forwardEvents(batch, { CP_INGEST_ORIGIN: env.DEV_CLOUD_RUN_ORIGIN, CP_HMAC_KEY_v1: env.CP_HMAC_KEY_v1 },
+    (url, init) => request(new URL(String(url)), init ?? {}), now());
 }
 
 export default {
