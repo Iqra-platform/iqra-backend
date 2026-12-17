@@ -63,7 +63,11 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     redirectUris: { web, android: env.AUTH_ANDROID_REDIRECT_URIS ? list(env.AUTH_ANDROID_REDIRECT_URIS) : [] },
   });
   const reader = env.READING_SYNC_POC_READER_KEY;
-  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web), support: supportClient(env),
+  return new AuthHttp({ ledger, jwt, google, webOrigins: new Set(web), support: supportClient(env, Date.now, fetch, async (identity) => {
+      const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
+      if (!reply.ok) throw new LedgerFailure(reply.error);
+      return reply.data;
+    }),
     appendReading: reader ? async (identity, body, applied) => {
       if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
       const reply = await namespace.getByName(identity.rk).appendReading(identity, body, applied);

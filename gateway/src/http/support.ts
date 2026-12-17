@@ -1,14 +1,18 @@
+import type { SessionReference } from '../adapters/cloudflare/ledger/session-ledger';
+import type { GatewayEvent } from '../core/types';
 import { canonicalServiceRequest, serviceKey, toHex } from '../adapters/crypto/service-signature';
 
 import { devCloudRun, devCloudRunTimeoutMs, devFixtureAccounts, type CloudRunEnv } from '../adapters/google/cloud-run';
 
 export type SupportAction = 'list' | 'detail' | 'create' | 'follow-up' | 'inbox' | 'read-inbox' | 'preferences' | 'set-preferences';
-export type SupportIdentity = { sub: string; rk: string };
+export type SupportIdentity = SessionReference & { rk: string };
+type Registration = (identity: SupportIdentity) => Promise<GatewayEvent | null>;
 type SupportClient = (action: SupportAction, identity: SupportIdentity, input: Record<string, unknown>) => Promise<Response>;
 
 export type SupportEnv = CloudRunEnv & {
   SUPPORT_ENABLED?: string;
   DEV_SUPPORT_FIXTURE_ACCOUNT_IDS?: string;
+  DEV_SUPPORT_AUTO_PROJECT?: string;
   SUPPORT_HMAC_KEY_v1?: string;
   CP_HMAC_KEY_v1?: string;
   // A private transport must provide Cloud Run invocation authentication.
@@ -42,27 +46,53 @@ export function supportMethods(path: string): string[] {
   return ['GET', 'POST', 'PUT'].filter(method => supportAction(path, method));
 }
 
-export function supportClient(env: SupportEnv, now = Date.now, network: typeof fetch = fetch): SupportClient | undefined {
+export function supportClient(env: SupportEnv, now = Date.now, network: typeof fetch = fetch,
+  registration?: Registration): SupportClient | undefined {
   const useCloudRun = env.DEV_CLOUD_RUN_ENABLED === 'true';
+  const autoProject = useCloudRun && env.DEV_SUPPORT_AUTO_PROJECT === 'true';
   const cloudRun = useCloudRun ? devCloudRun(env, network, now) : undefined;
-  const fixtures = useCloudRun ? devFixtureAccounts(env.DEV_SUPPORT_FIXTURE_ACCOUNT_IDS) : undefined;
+  const fixtures = useCloudRun && !autoProject ? devFixtureAccounts(env.DEV_SUPPORT_FIXTURE_ACCOUNT_IDS) : undefined;
   const transport = useCloudRun ? cloudRun : env.SUPPORT_CONTROL_PLANE?.fetch.bind(env.SUPPORT_CONTROL_PLANE);
   const secret = useCloudRun ? env.CP_HMAC_KEY_v1 : env.SUPPORT_HMAC_KEY_v1;
-  if (env.SUPPORT_ENABLED !== 'true' || !transport || !secret || (useCloudRun && !fixtures)) return undefined;
-  return async (action, identity, input) => {
-    if (fixtures && !fixtures.has(identity.sub)) return Response.json({ error: 'not_found' }, { status: 404 });
-    const path = '/internal/support/' + action;
-    const bytes = encoder.encode(JSON.stringify({ accountId: identity.sub, rk: identity.rk, input }));
+  if (env.SUPPORT_ENABLED !== 'true' || !transport || !secret
+    || (useCloudRun && (autoProject ? !registration : !fixtures))) return undefined;
+  const origin = useCloudRun ? env.DEV_CLOUD_RUN_ORIGIN : 'https://support.internal';
+  // Cache completions only. Concurrent isolates may resubmit the same immutable event ID.
+  const projected = new Set<string>();
+
+  async function send(path: string, body: object) {
+    const bytes = encoder.encode(JSON.stringify(body));
     const timestamp = String(Math.floor(now() / 1000));
-    const key = await serviceKey(secret, 'sign');
+    const key = await serviceKey(secret!, 'sign');
     const canonical = await canonicalServiceRequest(timestamp, 'POST', path, bytes);
     const signature = toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, canonical.bytes)));
-    return transport(new URL(path, useCloudRun ? env.DEV_CLOUD_RUN_ORIGIN : 'https://support.internal'), {
+    return transport!(new URL(path, origin), {
       method: 'POST',
       body: bytes,
       redirect: 'manual',
       signal: AbortSignal.timeout(useCloudRun ? devCloudRunTimeoutMs : 5000),
       headers: { 'Content-Type': 'application/json', 'Iqra-Key-Id': 'v1', 'Iqra-Signature': 't=' + timestamp + ',v1=' + signature },
     });
+  }
+
+  return async (action, identity, input) => {
+    if (fixtures && !fixtures.has(identity.sub)) return Response.json({ error: 'not_found' }, { status: 404 });
+    if (autoProject && !projected.has(identity.sub)) {
+      const event = await registration!(identity);
+      if (event) {
+        if (event.kind !== 'account.created' || event.accountId !== identity.sub || event.rk !== identity.rk) {
+          return Response.json({ error: 'not_found' }, { status: 404 });
+        }
+        const response = await send('/internal/ingest', { messages: [event] });
+        if (response.status !== 200) return Response.json({ error: 'busy' }, { status: 503 });
+        const { accepted, duplicates } = await response.json<{ accepted?: unknown; duplicates?: unknown }>();
+        if (!((accepted === 1 && duplicates === 0) || (accepted === 0 && duplicates === 1))) {
+          return Response.json({ error: 'busy' }, { status: 503 });
+        }
+        if (projected.size >= 512) projected.clear();
+        projected.add(identity.sub);
+      }
+    }
+    return send('/internal/support/' + action, { accountId: identity.sub, rk: identity.rk, input });
   };
 }

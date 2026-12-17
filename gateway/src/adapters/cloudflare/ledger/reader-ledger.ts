@@ -443,6 +443,18 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: null };
   }
 
+  supportRegistration(reference: SessionReference): LedgerReply<GatewayEvent | null> {
+    const account = this.authorized(reference, Date.now());
+    if (!account) return fail('session_revoked');
+    const row = this.sql.exec<{ payload: string }>("SELECT payload FROM outbox WHERE kind = 'account.created' LIMIT 1")
+      .toArray()[0];
+    const event = row ? JSON.parse(row.payload) as GatewayEvent : null;
+    if (event && (event.kind !== 'account.created' || event.accountId !== account.account_id || event.rk !== account.rk)) {
+      return fail('not_found');
+    }
+    return { ok: true, data: event };
+  }
+
   async me(reference: SessionReference): Promise<LedgerReply<MeView>> {
     const settings = await this.settings();
     const now = Date.now();
