@@ -370,6 +370,28 @@ class ControlPlanePostgresHttpTest {
         assertEquals("manual", customer.path("subscriptions").get(0).path("source").asText());
         assertFalse(customer.has("email"));
         assertFalse(customer.path("subscriptions").get(0).has("externalRef"));
+        String customersPath = "/admin/customers?accountId=" + a + "&limit=1";
+        assertEquals(403, http.getForEntity(customersPath, JsonNode.class).getStatusCode().value());
+        var listed = body(http.exchange(customersPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(1, listed.path("items").size());
+        assertEquals(a, listed.path("items").get(0).path("id").asText());
+        assertEquals("o•••@example.com", listed.path("items").get(0).path("maskedEmail").asText());
+        assertFalse(listed.path("items").get(0).has("email"));
+        assertTrue(listed.path("nextCursor").isNull());
+        String subscriptionsPath = "/admin/customer-subscriptions?accountId=" + a + "&source=manual";
+        var subscribed = body(http.exchange(subscriptionsPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(1, subscribed.path("items").size());
+        assertEquals(a, subscribed.path("items").get(0).path("account").path("id").asText());
+        assertFalse(subscribed.path("items").get(0).has("externalRef"));
+        assertEquals(400, http.exchange("/admin/customers?from=2026-12-17&through=2026-12-16",
+                HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class).getStatusCode().value());
+        var pageOne = body(http.exchange("/admin/customers?limit=1",
+                HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertTrue(pageOne.path("nextCursor").isTextual());
+        var pageTwo = body(http.exchange("/admin/customers?limit=1&cursor=" + pageOne.path("nextCursor").asText(),
+                HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(1, pageTwo.path("items").size());
+        assertFalse(pageOne.path("items").get(0).path("id").equals(pageTwo.path("items").get(0).path("id")));
         headers.set("Idempotency-Key", "staff-fixture");
         var update = json.createObjectNode().put("revision", 1).put("status", "needs_details")
                 .put("body", "Can you send more details?");
