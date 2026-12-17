@@ -627,13 +627,31 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                controlRevision:
+                  description: Required once a revisioned Control Plane has published settings.
+                  type: integer
+                  minimum: 1
+                  maximum: 9007199254740991
+                planCatalog:
+                  const: true
+                  description: A revisioned authoritative set of dynamic tiers. Every dynamic tier needs a complete numeric and list policy. Legacy tiers retain their sparse overrides.
                 switches:
                   type: object
                   additionalProperties:
                     type: boolean
                 limits:
                   type: object
-                  additionalProperties: false
+                  additionalProperties:
+                    type: object
+                    additionalProperties:
+                      anyOf:
+                      - type: number
+                        minimum: 0
+                      - type: array
+                        items:
+                          type: integer
+                          minimum: 0
+                  maxProperties: 18
                   properties:
                     free:
                       type: object
@@ -674,6 +692,12 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+        '409':
+          description: Stale or conflicting Control Plane settings revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /internal/dev/session:
     post:
       operationId: createDevSession

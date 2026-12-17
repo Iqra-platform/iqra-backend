@@ -9,6 +9,7 @@ export type SessionReference = { sid: string; iid: string; sub: string };
 export interface SessionLedger {
   signIn(rk: string, input: SignInInput): Promise<SessionResult>;
   refresh(rk: string, token: string, device: DeviceInfo): Promise<SessionResult>;
+  authorizeSupport?(rk: string, session: SessionReference, mutation: false | 'ticket' | 'inbox'): Promise<number | null>;
   me(rk: string, session: SessionReference): Promise<MeView>;
   signOut(rk: string, session: SessionReference, all: boolean): Promise<void>;
   revokeDevice(rk: string, session: SessionReference, targetSid: string): Promise<void>;
@@ -23,6 +24,7 @@ export function fromNamespace(namespace: DurableObjectNamespace<import('./reader
   return {
     signIn: async (rk, input) => unwrap(await namespace.getByName(rk).signIn(rk, input)),
     refresh: async (rk, token, device) => unwrap(await namespace.getByName(rk).refresh(rk, token, device)),
+    authorizeSupport: async (rk, session, mutation) => unwrap(await namespace.getByName(rk).authorizeSupport(session, mutation)),
     me: async (rk, session) => unwrap(await namespace.getByName(rk).me(session)),
     signOut: async (rk, session, all) => unwrap(await namespace.getByName(rk).signOut(session, all)),
     revokeDevice: async (rk, session, targetSid) => unwrap(await namespace.getByName(rk).revokeDevice(session, targetSid)),

@@ -278,10 +278,234 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/support/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the effective global support submission limits as owner */
+        get: operations["getSupportPolicy"];
+        /**
+         * Replace global support submission limits as owner
+         * @description Requires the current revision. Per-hour quota must be no greater than per-day quota. An update and its audit entry commit together.
+         */
+        put: operations["replaceSupportPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List support requests */
+        get: operations["listSupportTickets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tickets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Read a support request */
+        get: operations["getSupportTicket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/tickets/{id}/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reply or change status */
+        post: operations["updateSupportTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current bilingual plan catalog as an owner */
+        get: operations["listPlanCatalog"];
+        put?: never;
+        /** Create a catalog tier as the owner */
+        post: operations["createPlanCatalogTier"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/plans/{code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Archive a catalog tier as the owner */
+        delete: operations["archivePlanCatalogTier"];
+        options?: never;
+        head?: never;
+        /** Edit a catalog tier as the owner */
+        patch: operations["editPlanCatalogTier"];
+        trace?: never;
+    };
+    "/admin/plans/{code}/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Limits a catalog tier as the owner */
+        put: operations["limitsPlanCatalogTier"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/campaigns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List saved campaign drafts */
+        get: operations["listCampaignDrafts"];
+        put?: never;
+        /** Create a bilingual campaign draft */
+        post: operations["createCampaignDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/campaigns/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Update a draft at a known revision */
+        put: operations["updateCampaignDraft"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/campaigns/{id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Estimate matching accounts for one draft revision */
+        post: operations["previewCampaignDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/campaigns/{id}/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver a confirmed in-app campaign to opted-in readers
+         * @description The prior preview must be current. Replaying the committed confirmation returns the same result.
+         */
+        post: operations["sendInAppCampaign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SupportRatePolicy: {
+            revision: number;
+            cooldownSeconds: number;
+            perHour: number;
+            perDay: number;
+        };
+        PlanLimitOverrides: {
+            [key: string]: number | number[];
+        };
+        PlanOperation: {
+            /** Format: uuid */
+            operationId: string;
+        };
         Error: {
             /** @enum {string} */
             error: "bad_request" | "token_expired" | "session_revoked" | "reauth_required" | "scope_required" | "account_suspended" | "csrf_failed" | "feature_disabled" | "not_found" | "consent_required" | "conflict" | "shard_locked" | "reset_required" | "too_large" | "range_not_satisfiable" | "rate_limited" | "google_error" | "busy";
@@ -1001,6 +1225,8 @@ export interface operations {
                             subscriber: {
                                 [key: string]: number | boolean | number[];
                             };
+                        } & {
+                            [key: string]: components["schemas"]["PlanLimitOverrides"];
                         };
                     };
                 };
@@ -1092,6 +1318,847 @@ export interface operations {
             400: components["responses"]["Error400"];
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+        };
+    };
+    getSupportPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective limits and revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportRatePolicy"];
+                };
+            };
+            /** @description Admin authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Support policy store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    replaceSupportPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    cooldownSeconds: number;
+                    perHour: number;
+                    perDay: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Effective limits and revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportRatePolicy"];
+                };
+            };
+            /** @description Admin authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stale support policy revision */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request exceeds the size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid limits or reason */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Support policy store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listSupportTickets: {
+        parameters: {
+            query?: {
+                kind?: "idea" | "bug";
+                status?: "new" | "in_review" | "needs_details" | "closed";
+                reference?: number;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            reference: number;
+                            /** @enum {string} */
+                            status: "new" | "in_review" | "needs_details" | "closed";
+                            /** Format: date-time */
+                            createdAt: string;
+                            revision: number;
+                            /** @enum {string} */
+                            kind: "idea" | "bug";
+                            subject: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            steps: string | null;
+                            diagnostics: {
+                                appVersion: string;
+                                /** @enum {string} */
+                                deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                                /** @enum {string} */
+                                platform: "android" | "web" | "unknown";
+                                osVersion: string;
+                            } | null;
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    getSupportTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket thread */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        reference: number;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        /** Format: date-time */
+                        createdAt: string;
+                        revision: number;
+                        /** @enum {string} */
+                        kind: "idea" | "bug";
+                        subject: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        steps: string | null;
+                        diagnostics: {
+                            appVersion: string;
+                            /** @enum {string} */
+                            deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                            /** @enum {string} */
+                            platform: "android" | "web" | "unknown";
+                            osVersion: string;
+                        } | null;
+                        messages: {
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            authorKind: "reader" | "staff";
+                            body: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    updateSupportTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    /** @enum {string} */
+                    status?: "new" | "in_review" | "needs_details" | "closed";
+                    body?: string;
+                    reason?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    listPlanCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published catalog and current plan write capability */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        revision: number;
+                        /** @constant */
+                        writable: false;
+                        plans: {
+                            code: string;
+                            nameAr: string;
+                            nameEn: string;
+                            active: boolean;
+                            accounts: number;
+                            archiveBlocked: boolean;
+                        }[];
+                    };
+                };
+            };
+            403: components["responses"]["Error403"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    createPlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    code: string;
+                    nameAr: string;
+                    nameEn: string;
+                    templateCode: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Tier published and visible in the catalog */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    archivePlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    /** @constant */
+                    confirmed: true;
+                };
+            };
+        };
+        responses: {
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Catalog update acknowledged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    editPlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    nameAr: string;
+                    nameEn: string;
+                } | {
+                    revision: number;
+                    reason: string;
+                    active: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Catalog update acknowledged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    limitsPlanCatalogTier: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    reason: string;
+                    limits: components["schemas"]["PlanLimitOverrides"];
+                };
+            };
+        };
+        responses: {
+            /** @description Waiting for Gateway acknowledgement. Retry the same request and idempotency key. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOperation"];
+                };
+            };
+            /** @description Catalog update acknowledged */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Stale catalog revision, reused key, duplicate or protected plan, or plan references */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503"];
+        };
+    };
+    listCampaignDrafts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Draft page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            revision: number;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            titleAr: string;
+                            bodyAr: string;
+                            titleEn: string;
+                            bodyEn: string;
+                            /** @enum {string} */
+                            channel: "in_app" | "push" | "both";
+                            planCode: string | null;
+                            /** @enum {string} */
+                            accountAge: "all" | "under_7_days" | "days_7_to_29" | "at_least_30_days";
+                            /** @enum {string} */
+                            destination: "library" | "badges" | "support";
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    createCampaignDraft: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    titleAr: string;
+                    bodyAr: string;
+                    titleEn: string;
+                    bodyEn: string;
+                    /** @enum {string} */
+                    channel: "in_app" | "push" | "both";
+                    planCode: string | null;
+                    /** @enum {string} */
+                    accountAge: "all" | "under_7_days" | "days_7_to_29" | "at_least_30_days";
+                    /** @enum {string} */
+                    destination: "library" | "badges" | "support";
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        titleAr: string;
+                        bodyAr: string;
+                        titleEn: string;
+                        bodyEn: string;
+                        /** @enum {string} */
+                        channel: "in_app" | "push" | "both";
+                        planCode: string | null;
+                        /** @enum {string} */
+                        accountAge: "all" | "under_7_days" | "days_7_to_29" | "at_least_30_days";
+                        /** @enum {string} */
+                        destination: "library" | "badges" | "support";
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    updateCampaignDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    titleAr: string;
+                    bodyAr: string;
+                    titleEn: string;
+                    bodyEn: string;
+                    /** @enum {string} */
+                    channel: "in_app" | "push" | "both";
+                    planCode: string | null;
+                    /** @enum {string} */
+                    accountAge: "all" | "under_7_days" | "days_7_to_29" | "at_least_30_days";
+                    /** @enum {string} */
+                    destination: "library" | "badges" | "support";
+                    revision: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        titleAr: string;
+                        bodyAr: string;
+                        titleEn: string;
+                        bodyEn: string;
+                        /** @enum {string} */
+                        channel: "in_app" | "push" | "both";
+                        planCode: string | null;
+                        /** @enum {string} */
+                        accountAge: "all" | "under_7_days" | "days_7_to_29" | "at_least_30_days";
+                        /** @enum {string} */
+                        destination: "library" | "badges" | "support";
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    previewCampaignDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        revision: number;
+                        /** Format: date-time */
+                        cutoff: string;
+                        matchingAccounts: number;
+                        /** @constant */
+                        deliveryEstimateAvailable: false;
+                        confirmation: string | null;
+                        eligibleAccounts: number;
+                        withinLimit: boolean;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    sendInAppCampaign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    /** Format: uuid */
+                    confirmation: string;
+                    confirmAll: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Accounts receiving the campaign in their inbox */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        deliveredAccounts: number;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message: string;
+                    };
+                };
+            };
         };
     };
 }

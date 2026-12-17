@@ -7,7 +7,7 @@ const maxBodyBytes = 32_768;
 const maxSkewSeconds = 300;
 
 export type ControlEnv = {
-  CONTROL?: DurableObjectNamespace<Control>;
+  CONTROL?: Pick<DurableObjectNamespace<Control>, 'getByName'>;
   CP_HMAC_KEY_v1?: string;
 };
 
@@ -16,11 +16,12 @@ type SignedAction = (body: unknown, delivery: SignedDelivery) => Promise<boolean
 
 export async function updateControl(request: Request, env: ControlEnv): Promise<Response> {
   const control = env.CONTROL;
-  return signedPut(request, control && env.CP_HMAC_KEY_v1, async (body, delivery) => {
+  return signedInternal(request, control && env.CP_HMAC_KEY_v1, 'PUT', true, async (body, delivery, headers) => {
     const patch = parseControlPatch(body);
-    if (!patch || !control) return false;
-    await control.getByName(controlObjectName).update(patch, delivery);
-    return true;
+    if (!patch || !control) return Response.json({ error: 'bad_request' }, { status: 400, headers });
+    const applied = await control.getByName(controlObjectName).update(patch, delivery);
+    return applied ? new Response(null, { status: 204, headers })
+      : Response.json({ error: 'conflict' }, { status: 409, headers });
   });
 }
 

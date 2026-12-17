@@ -4,13 +4,14 @@ import { dayMs, minuteMs, utcDay } from '../../../core/usage';
 import type { EventSink } from '../../../ports/services';
 import type { SqliteUsage } from './usage-repository';
 import type { AccountDeletion } from './deletion';
+import type { CheckpointAlarm } from './checkpoint-alarm';
 
 type ReportAccount = { rk: string; account_id: string; plan: Plan };
 type Due = { id: string; payload: string; attempts: number };
 type Options = {
   storage: DurableObjectStorage;
   usage: SqliteUsage;
-  sink: EventSink;
+  sink?: EventSink;
   account: () => ReportAccount | undefined;
   eventId: (at: number) => string;
   flushFree: () => void;
@@ -19,6 +20,7 @@ type Options = {
   waitUntil: (write: Promise<void>) => void;
   now?: () => number;
   deletion?: AccountDeletion;
+  checkpoint?: Pick<CheckpointAlarm, 'nextWake' | 'run'>;
   afterErase?: () => void;
 };
 const encoder = new TextEncoder();
@@ -49,12 +51,12 @@ export class LedgerAlarm {
       const deletion = this.options.deletion;
       storage.transactionSync(() => {
         this.setWake(now + minuteMs, true);
-        if (!deletion?.deleteInProgress()) {
+        if (this.options.sink && !deletion?.deleteInProgress()) {
           flushFree();
           this.stageReports(now);
         }
       });
-      freeFlushed();
+      if (this.options.sink && !deletion?.deleteInProgress()) freeFlushed();
       await deletion?.run();
       await this.deliver(this.now());
       if (deletion?.readyToErase()) {
@@ -62,9 +64,10 @@ export class LedgerAlarm {
         this.options.afterErase?.();
         return;
       }
+      if (!deletion?.deleteInProgress()) await this.options.checkpoint?.run();
       storage.transactionSync(() => {
         const now = this.now();
-        if (!deletion?.deleteInProgress()) {
+        if (this.options.sink && !deletion?.deleteInProgress()) {
           expireAccount(now);
           this.clean(now);
         }
@@ -98,6 +101,7 @@ export class LedgerAlarm {
 
   private async deliver(now: number) {
     const { storage, sink } = this.options;
+    if (!sink) return;
     const rows = this.sql.exec<Due>(`
       SELECT id, payload, attempts FROM outbox
       WHERE next_at <= ? ORDER BY next_at, created_at, id LIMIT ?
@@ -136,6 +140,7 @@ export class LedgerAlarm {
   }
 
   private nextWake(): number | null {
+    if (!this.options.sink) return this.options.checkpoint?.nextWake() ?? null;
     const { usage, account } = this.options;
     const reader = account();
     const deleting = this.options.deletion?.deleteInProgress();
@@ -155,7 +160,8 @@ export class LedgerAlarm {
     }
     const grant = this.options.deletion?.revocationPending() ? undefined : this.lastGrantUse();
     const times = [
-      row.outbox, row.state, row.overrides, deletionWake, day && reader ? reportTime(day, reader.rk) : null,
+      row.outbox, row.state, row.overrides, deletionWake, this.options.checkpoint?.nextWake() ?? null,
+      day && reader ? reportTime(day, reader.rk) : null,
       grant === undefined ? null : grant + idleMs,
       row.reported === null ? null : Date.parse(row.reported) + 41 * dayMs,
       row.sessions === null ? null : row.sessions + staleSessionMs,

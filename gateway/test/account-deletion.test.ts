@@ -115,10 +115,16 @@ it('uses the app-data space and preserves covers and unrelated entries', async (
     expect(url.searchParams.get('spaces')).toBe('appDataFolder');
     expect(init?.redirect).toBe('manual');
     if (!url.searchParams.has('pageToken')) return Response.json({ files: [{ id: 'cover-id', name: 'cover.jpg' }], nextPageToken: 'next' });
-    return Response.json({ files: [{ id: 'shard-id', name: 'library.json' }, { id: 'book-id', name: 'book.pdf' }] });
+    return Response.json({ files: [
+      { id: 'shard-id', name: 'library.json' }, { id: 'book-id', name: 'book.pdf' },
+      { id: 'checkpoint-id', name: 'iqra-reading-checkpoint-86c50533-bef0-4312-83ef-dac359268003.enc' },
+    ] });
   });
   expect(await drive.wipe({ accessToken: 'synthetic', expiresAt: 1 })).toBe(true);
-  expect(calls).toEqual([['GET', '/drive/v3/files'], ['GET', '/drive/v3/files'], ['DELETE', '/drive/v3/files/shard-id']]);
+  expect(calls).toEqual([
+    ['GET', '/drive/v3/files'], ['GET', '/drive/v3/files'],
+    ['DELETE', '/drive/v3/files/shard-id'], ['DELETE', '/drive/v3/files/checkpoint-id'],
+  ]);
 });
 
 it('retries provider failures and treats a previously revoked Google token as already gone', async () => {

@@ -19,14 +19,25 @@ repositories {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'com.networknt:json-schema-validator:1.5.9'
+    implementation 'org.springframework.security:spring-security-oauth2-jose'
+    runtimeOnly 'org.postgresql:postgresql'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.liquibase:liquibase-core'
     testImplementation 'org.testcontainers:junit-jupiter'
     testImplementation 'org.testcontainers:postgresql'
-    testRuntimeOnly 'org.postgresql:postgresql'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 tasks.named('test') {
     useJUnitPlatform()
+}
+
+tasks.named('processResources') {
+    from('../packages/contracts/generated/limits.json') { rename { 'limits-catalog.json' } }
+    from('../packages/contracts/messages') {
+        include '*.schema.json'
+        into 'gateway-event-schemas'
+    }
 }

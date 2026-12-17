@@ -7,20 +7,39 @@ type SwitchKey = {
   [K in LimitKey]: (typeof limits)[K]['type'] extends 'boolean' ? K : never;
 }[LimitKey];
 type PlanLimits = Partial<Record<LimitKey, LimitValue>>;
+const configurablePlanKeys = (Object.keys(limits) as LimitKey[]).filter(key => limits[key].type !== 'boolean');
+const legacyPlans = new Set(['free', 'subscriber']);
+export const maxDynamicPlans = 16;
+const validDynamicCode = (code: string) => /^[a-z][a-z0-9_]{1,39}$/.test(code)
+  && !['all', 'constructor', 'prototype', 'tostring', 'valueof', 'hasownproperty', 'isprototypeof',
+    'propertyisenumerable', 'tolocalestring'].includes(code);
+const fullDynamicLimits = (value: PlanLimits) => Object.keys(value).length === configurablePlanKeys.length
+  && configurablePlanKeys.every(key => Object.hasOwn(value, key));
 
 export type ControlPatch = {
+  controlRevision?: number;
+  planCatalog?: true;
   switches?: Partial<Record<SwitchKey, boolean>>;
-  limits?: Partial<Record<Plan, PlanLimits>>;
+  limits?: Partial<Record<string, PlanLimits>>;
 };
 
-export type ControlSnapshot = Required<ControlPatch>;
+export type ControlSnapshot = Required<Pick<ControlPatch, 'limits' | 'switches'>> & Pick<ControlPatch, 'planCatalog'>;
 export const defaultControl: ControlSnapshot = { switches: {}, limits: {} };
 
 export function parseControlPatch(value: unknown): ControlPatch | null {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== 'reason' && key !== 'limits' && key !== 'switches')
+  if (!isRecord(value) || Object.keys(value).some(key => key !== 'reason' && key !== 'limits' && key !== 'switches' && key !== 'controlRevision' && key !== 'planCatalog')
     || typeof value.reason !== 'string' || !value.reason.trim() || value.reason.length > 2000) return null;
 
   const patch: ControlPatch = {};
+  if (value.controlRevision !== undefined) {
+    if (typeof value.controlRevision !== 'number' || !Number.isSafeInteger(value.controlRevision)
+      || value.controlRevision < 1) return null;
+    patch.controlRevision = value.controlRevision;
+  }
+  if (value.planCatalog !== undefined) {
+    if (value.planCatalog !== true || !patch.controlRevision || !isRecord(value.limits)) return null;
+    patch.planCatalog = true;
+  }
   if (value.switches !== undefined) {
     if (!isRecord(value.switches)) return null;
     const switches: NonNullable<ControlPatch['switches']> = {};
@@ -33,13 +52,19 @@ export function parseControlPatch(value: unknown): ControlPatch | null {
   if (value.limits !== undefined) {
     if (!isRecord(value.limits)) return null;
     const plans: NonNullable<ControlPatch['limits']> = {};
-    for (const [plan, entries] of Object.entries(value.limits)) {
-      if ((plan !== 'free' && plan !== 'subscriber') || !isRecord(entries)) return null;
+    const entriesByPlan = Object.entries(value.limits);
+    if (entriesByPlan.length > maxDynamicPlans + legacyPlans.size) return null;
+    for (const [plan, entries] of entriesByPlan) {
+      const dynamic = !legacyPlans.has(plan);
+      if ((dynamic && (!patch.planCatalog || !validDynamicCode(plan))) || !isRecord(entries)) return null;
       const overrides: PlanLimits = {};
       for (const [key, setting] of Object.entries(entries)) {
-        if (!isLimitKey(key) || !isLimitValue(key, setting)) return null;
+        if (!isLimitKey(key) || !isLimitValue(key, setting) || (dynamic && (limits[key].type === 'boolean'
+          || Array.isArray(setting) && (setting.length === 0 || setting.some((item, i) => i > 0 && item <= setting[i - 1]))))) return null;
         overrides[key] = setting;
       }
+      if (dynamic && (!fullDynamicLimits(overrides)
+        || Number(overrides['governor.deferAt']) > Number(overrides['governor.essentialAt']))) return null;
       plans[plan] = overrides;
     }
     patch.limits = plans;

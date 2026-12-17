@@ -1,7 +1,9 @@
+import { supportMethods } from './support';
 import { sessionMethod } from './auth';
 import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
 import { readerAdmin } from './reader-admin';
+import { manualCheckpoint, manualCheckpointPath } from './manual-checkpoint';
 import { governorShards } from '../core/governor';
 import type { GovernorEnv } from '../adapters/cloudflare/governor/governor-object';
 
@@ -26,9 +28,11 @@ export default {
       return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
     }
     if (path === controlPath) return updateControl(request, env);
+    if (path === manualCheckpointPath) return manualCheckpoint(request, env);
     const admin = readerAdmin(request, path, env);
     if (admin) return admin;
-    if (!sessionMethod(path)) return new Response(null, { status: 404 });
+    if ((!sessionMethod(path) && !supportMethods(path).length)
+      || (path.startsWith('/v1/sync/') && !env.READING_SYNC_POC_READER_KEY)) return new Response(null, { status: 404 });
     try {
       if (!auth || lastAuthEnv !== env) {
         lastAuthEnv = env;

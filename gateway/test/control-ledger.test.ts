@@ -1,3 +1,4 @@
+import { limits } from '@iqra/contracts/limits';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { base64url } from 'jose';
@@ -76,6 +77,7 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
       { switches: { 'session.maxDevices': false } },
       { limits: { free: { 'session.maxDevices': 0 } } },
       { limits: { free: { 'usage.thresholds': [101] } } },
+      { limits: { free: { 'readingSync.checkpointIntervalDays': 8 } } },
       { limits: { guest: { 'session.maxDevices': 3 } } },
     ]) {
       const request = await signed(JSON.stringify({ ...invalid, reason: 'synthetic validation' }));
@@ -83,14 +85,21 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
     }
     expect(await control.read()).toEqual(initial);
 
-    const plans = JSON.stringify({ limits: { free: { 'session.maxDevices': 4 } }, reason: 'synthetic limit' });
-    const premium = JSON.stringify({ limits: { subscriber: { 'session.maxDevices': 8 } }, reason: 'synthetic limit' });
+    const plans = JSON.stringify({
+      limits: { free: { 'session.maxDevices': 4, 'readingSync.checkpointIntervalDays': 2 } }, reason: 'synthetic limit',
+    });
+    const premium = JSON.stringify({
+      limits: { subscriber: { 'session.maxDevices': 8, 'readingSync.checkpointIntervalDays': 3 } }, reason: 'synthetic limit',
+    });
     const replies = await Promise.all([input, plans, premium].map(async body => worker.fetch(await signed(body), config)));
     expect(replies.map(reply => reply.status)).toEqual([204, 204, 204]);
     await evictDurableObject(control);
     expect(await control.read()).toEqual({
       switches: { 'sync.enabled': false },
-      limits: { free: { 'session.maxDevices': 4 }, subscriber: { 'session.maxDevices': 8 } },
+      limits: {
+        free: { 'session.maxDevices': 4, 'readingSync.checkpointIntervalDays': 2 },
+        subscriber: { 'session.maxDevices': 8, 'readingSync.checkpointIntervalDays': 3 },
+      },
     });
     cacheTime += 59_999;
     expect(await cached()).toEqual(initial);
@@ -100,6 +109,30 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
     expect((await worker.fetch(await signed(resumed), config)).status).toBe(204);
     expect((await worker.fetch(await signed(input), config)).status).toBe(204);
     expect((await control.read()).switches['sync.enabled']).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('keeps the confirmed Admin backup settings when an older signed publish arrives late', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  try {
+    const control = env.CONTROL.getByName('managed-settings-fixture');
+    const namespace = { getByName: () => control };
+    const config = { CONTROL: namespace, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+    const first = { controlRevision: 1, limits: { free: { 'readingSync.checkpointIntervalDays': 3 } }, reason: 'fixture' };
+    const next = { controlRevision: 2, limits: { free: {
+      'readingSync.checkpointIntervalDays': 2, 'readingSync.checkpointMaxBytes': 1_048_576,
+    } }, reason: 'fixture' };
+    const publish = async (value: object, time = at) => worker.fetch(await signed(JSON.stringify(value), time), config);
+    expect((await publish(first)).status).toBe(204);
+    expect((await publish(next)).status).toBe(204);
+    await evictDurableObject(control);
+    expect((await publish(next, at + 1000)).status).toBe(204);
+    expect((await publish(first, at + 1000)).status).toBe(409);
+    expect((await publish({ ...first, controlRevision: 2 }, at + 1000)).status).toBe(409);
+    expect((await publish({ ...first, controlRevision: undefined }, at + 1000)).status).toBe(409);
+    expect((await control.read()).limits.free).toMatchObject(next.limits.free);
   } finally {
     clock.mockRestore();
   }
@@ -196,4 +229,37 @@ it('reopens a version-one SQLite Ledger and retains its existing session and acc
   expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { account: profile, devices: [{ sid: caller.sid }] } });
   await evictDurableObject(ledger);
   expect(await ledger.me(caller)).toMatchObject({ ok: true, data: { account: profile } });
+});
+
+it('publishes complete dynamic tier policies without changing existing plan limits', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  try {
+    const control = env.CONTROL.getByName('dynamic-plan-fixture');
+    const config = { CONTROL: { getByName: () => control }, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+    const publish = async (value: object) => worker.fetch(await signed(JSON.stringify({ reason: 'fixture', ...value })), config);
+    await publish({ controlRevision: 1, limits: { free: { 'session.maxDevices': 4 } } });
+    const defaults = Object.fromEntries(Object.entries(limits)
+      .filter(([, definition]) => definition.type !== 'boolean')
+      .map(([key, definition]) => [key, definition.defaults.subscriber]));
+    expect((await publish({ controlRevision: 2, limits: { plus: defaults } })).status).toBe(400);
+    expect((await publish({ controlRevision: 2, planCatalog: true, limits: { plus: { 'session.maxDevices': 9 } } })).status).toBe(400);
+    expect((await publish({ controlRevision: 2, planCatalog: true, limits: { constructor: defaults } })).status).toBe(400);
+    const second = {
+      controlRevision: 2, planCatalog: true, limits: { plus: { ...defaults, 'session.maxDevices': 9 }, premium: defaults },
+    };
+    expect((await publish(second)).status).toBe(204);
+    await evictDurableObject(control);
+    expect((await publish(second)).status).toBe(204);
+    expect((await control.read()).limits).toMatchObject({
+      free: { 'session.maxDevices': 4 }, plus: { 'session.maxDevices': 9 }, premium: defaults,
+    });
+    expect((await publish({ ...second, limits: { plus: defaults } })).status).toBe(409);
+    expect((await publish({ controlRevision: 3, limits: { free: { 'session.maxDevices': 6 } } })).status).toBe(409);
+    expect((await publish({ controlRevision: 3, planCatalog: true, limits: { premium: defaults } })).status).toBe(204);
+    expect((await control.read()).limits).toEqual({
+      free: { 'session.maxDevices': 4 }, subscriber: {}, premium: defaults,
+    });
+  } finally {
+    clock.mockRestore();
+  }
 });

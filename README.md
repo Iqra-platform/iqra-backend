@@ -46,3 +46,12 @@ The [E2.4 handoff](docs/work-in-progress/26-e2-4-ledger-outbox/README.md) covers
 The [E2.5 handoff](docs/work-in-progress/29-e2-5-governor/README.md) covers Governor quotas, admission and daily reports.
 
 The [E2.6 handoff](docs/work-in-progress/28-e2-6-account-deletion/README.md) covers deletion, account administration and the pending Control Plane checks. The [architecture review](docs/architecture-review-roadmap.md) maps findings to the existing roadmap and post-POC validation.
+
+The [E6.1 handoff](docs/work-in-progress/40-e6-1-service-signatures/README.md) records the Java service-signature primitive and pending HTTP security integration.
+
+The [Control Plane Dev runbook](docs/control-plane-dev.md) describes container checks, JDBC roles, IAM and the first deployment approval. The [E6.1 handoff](docs/work-in-progress/40-e6-1-service-signatures/README.md) indexes the HTTP security tests.
+
+The [E6.2 ingest handoff](docs/work-in-progress/48-e6-2-ingest/README.md) covers the signed event API, versioned schemas, PostgreSQL projections, and partial-batch verification.
+
+The [E6.3 settings handoff](docs/work-in-progress/50-e6-3-admin-settings/README.md) documents the dashboard flow from validation and audit to Gateway confirmation.
+The [E3 runtime handoff](docs/work-in-progress/46-reading-ledger-poc-runtime/README.md) follows an authenticated reading edit through SQLite and the Alarm to an encrypted checkpoint.

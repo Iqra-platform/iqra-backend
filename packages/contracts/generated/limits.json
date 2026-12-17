@@ -1,0 +1,485 @@
+{
+  "sync.enabled": {
+    "type": "boolean",
+    "defaults": {
+      "free": true,
+      "subscriber": true
+    }
+  },
+  "transfer.uploads.enabled": {
+    "type": "boolean",
+    "defaults": {
+      "free": true,
+      "subscriber": true
+    }
+  },
+  "transfer.downloads.enabled": {
+    "type": "boolean",
+    "defaults": {
+      "free": true,
+      "subscriber": true
+    }
+  },
+  "sync.writes.perMinute": {
+    "type": "integer",
+    "unit": "writes",
+    "min": 1,
+    "max": 120,
+    "defaults": {
+      "free": 10,
+      "subscriber": 10
+    }
+  },
+  "sync.writes.perDay": {
+    "type": "integer",
+    "unit": "writes",
+    "min": 1,
+    "max": 5000,
+    "defaults": {
+      "free": 120,
+      "subscriber": 120
+    }
+  },
+  "sync.checks.perMinute": {
+    "type": "integer",
+    "unit": "checks",
+    "min": 1,
+    "max": 300,
+    "defaults": {
+      "free": 30,
+      "subscriber": 30
+    }
+  },
+  "drive.unitsPerDay": {
+    "type": "integer",
+    "unit": "Drive quota units",
+    "min": 1,
+    "max": 325000,
+    "defaults": {
+      "free": 25000,
+      "subscriber": 60000
+    }
+  },
+  "sync.shard.maxBytes": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 1024,
+    "max": 8000000,
+    "defaults": {
+      "free": 8000000,
+      "subscriber": 8000000
+    }
+  },
+  "sync.lease.sec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 1,
+    "max": 300,
+    "defaults": {
+      "free": 30,
+      "subscriber": 30
+    }
+  },
+  "sync.drive.timeoutSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 1,
+    "max": 120,
+    "defaults": {
+      "free": 20,
+      "subscriber": 20
+    }
+  },
+  "books.down.bytesPerDay": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 1,
+    "max": 10000000000,
+    "defaults": {
+      "free": 300000000,
+      "subscriber": 1000000000
+    }
+  },
+  "books.down.bytesPer7Days": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 1,
+    "max": 50000000000,
+    "defaults": {
+      "free": 1000000000,
+      "subscriber": 5000000000
+    }
+  },
+  "books.restore.bytesPer30Days": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 1,
+    "max": 10000000000,
+    "defaults": {
+      "free": 2000000000,
+      "subscriber": 2000000000
+    }
+  },
+  "books.up.bytesPerDay": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 1,
+    "max": 10000000000,
+    "defaults": {
+      "free": 750000000,
+      "subscriber": 750000000
+    }
+  },
+  "picker.tokensPerDay": {
+    "type": "integer",
+    "unit": "tokens",
+    "min": 0,
+    "max": 30,
+    "defaults": {
+      "free": 5,
+      "subscriber": 5
+    }
+  },
+  "calendar.callsPerDay": {
+    "type": "integer",
+    "unit": "calls",
+    "min": 1,
+    "max": 2000,
+    "defaults": {
+      "free": 200,
+      "subscriber": 200
+    }
+  },
+  "session.maxDevices": {
+    "type": "integer",
+    "unit": "installs",
+    "min": 1,
+    "max": 20,
+    "defaults": {
+      "free": 5,
+      "subscriber": 5
+    }
+  },
+  "session.accessTtlSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 60,
+    "max": 86400,
+    "defaults": {
+      "free": 3600,
+      "subscriber": 3600
+    }
+  },
+  "session.idleDays": {
+    "type": "integer",
+    "unit": "days",
+    "min": 1,
+    "max": 180,
+    "defaults": {
+      "free": 60,
+      "subscriber": 60
+    }
+  },
+  "signup.softLimit": {
+    "type": "integer",
+    "unit": "accounts per 30 days",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": 3,
+      "subscriber": 3
+    }
+  },
+  "governor.deferAt": {
+    "type": "number",
+    "unit": "ratio",
+    "min": 0.01,
+    "max": 1,
+    "defaults": {
+      "free": 0.7,
+      "subscriber": 0.7
+    }
+  },
+  "governor.essentialAt": {
+    "type": "number",
+    "unit": "ratio",
+    "min": 0.01,
+    "max": 1,
+    "defaults": {
+      "free": 0.9,
+      "subscriber": 0.9
+    }
+  },
+  "governor.persistSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 1,
+    "max": 60,
+    "defaults": {
+      "free": 5,
+      "subscriber": 5
+    }
+  },
+  "ladder.throttleEvents": {
+    "type": "integer",
+    "unit": "events",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": 3,
+      "subscriber": 3
+    }
+  },
+  "ladder.throttleMedianX": {
+    "type": "number",
+    "unit": "ratio",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": 3,
+      "subscriber": 3
+    }
+  },
+  "ladder.suspendMedianX": {
+    "type": "number",
+    "unit": "ratio",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": 10,
+      "subscriber": 10
+    }
+  },
+  "ladder.suspendHours": {
+    "type": "integer",
+    "unit": "hours",
+    "min": 1,
+    "max": 2160,
+    "defaults": {
+      "free": 72,
+      "subscriber": 72
+    }
+  },
+  "ladder.medianDriveUnits": {
+    "type": "integer",
+    "unit": "Drive quota units",
+    "min": 0,
+    "max": 325000,
+    "defaults": {
+      "free": 5000,
+      "subscriber": 5000
+    }
+  },
+  "ladder.medianDownBytes": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 0,
+    "max": 10000000000,
+    "defaults": {
+      "free": 100000000,
+      "subscriber": 100000000
+    }
+  },
+  "usage.thresholds": {
+    "type": "integer[]",
+    "unit": "percent",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": [
+        25,
+        50,
+        75,
+        90,
+        100
+      ],
+      "subscriber": [
+        25,
+        50,
+        75,
+        90,
+        100
+      ]
+    }
+  },
+  "analytics.outlierX": {
+    "type": "number",
+    "unit": "ratio",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": 10,
+      "subscriber": 10
+    }
+  },
+  "analytics.limitPainPct": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 1,
+    "max": 100,
+    "defaults": {
+      "free": 2,
+      "subscriber": 2
+    }
+  },
+  "analytics.dailyRetentionDays": {
+    "type": "integer",
+    "unit": "days",
+    "min": 1,
+    "max": 366,
+    "defaults": {
+      "free": 90,
+      "subscriber": 90
+    }
+  },
+  "analytics.monthlyRetentionMonths": {
+    "type": "integer",
+    "unit": "months",
+    "min": 1,
+    "max": 60,
+    "defaults": {
+      "free": 25,
+      "subscriber": 25
+    }
+  },
+  "readingSync.pageSettleMs": {
+    "type": "integer",
+    "unit": "milliseconds",
+    "min": 250,
+    "max": 5000,
+    "defaults": {
+      "free": 1000,
+      "subscriber": 1000
+    }
+  },
+  "readingSync.annotationUndoMs": {
+    "type": "integer",
+    "unit": "milliseconds",
+    "min": 250,
+    "max": 5000,
+    "defaults": {
+      "free": 1000,
+      "subscriber": 1000
+    }
+  },
+  "readingSync.activePollSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 30,
+    "max": 3600,
+    "defaults": {
+      "free": 300,
+      "subscriber": 300
+    }
+  },
+  "readingSync.idlePollSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 30,
+    "max": 3600,
+    "defaults": {
+      "free": 900,
+      "subscriber": 900
+    }
+  },
+  "readingSync.checkpointHourUtc": {
+    "type": "integer",
+    "unit": "UTC hour",
+    "min": 0,
+    "max": 23,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
+  "readingSync.checkpointIntervalDays": {
+    "type": "integer",
+    "unit": "days",
+    "min": 1,
+    "max": 7,
+    "defaults": {
+      "free": 1,
+      "subscriber": 1
+    }
+  },
+  "readingSync.checkpointMaxBytes": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 262144,
+    "max": 8388608,
+    "defaults": {
+      "free": 4194304,
+      "subscriber": 4194304
+    }
+  },
+  "readingSync.jitterMinutes": {
+    "type": "integer",
+    "unit": "minutes",
+    "min": 0,
+    "max": 120,
+    "defaults": {
+      "free": 30,
+      "subscriber": 30
+    }
+  },
+  "readingSync.maxBatchOps": {
+    "type": "integer",
+    "unit": "operations",
+    "min": 1,
+    "max": 200,
+    "defaults": {
+      "free": 50,
+      "subscriber": 50
+    }
+  },
+  "readingSync.maxBatchBytes": {
+    "type": "integer",
+    "unit": "bytes",
+    "min": 4096,
+    "max": 1048576,
+    "defaults": {
+      "free": 262144,
+      "subscriber": 262144
+    }
+  },
+  "readingSync.journalDays": {
+    "type": "integer",
+    "unit": "days",
+    "min": 7,
+    "max": 90,
+    "defaults": {
+      "free": 30,
+      "subscriber": 30
+    }
+  },
+  "readingSync.retryMaxSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 60,
+    "max": 86400,
+    "defaults": {
+      "free": 3600,
+      "subscriber": 3600
+    }
+  },
+  "readingSync.appendOpsPerMinute": {
+    "type": "integer",
+    "unit": "operations",
+    "min": 1,
+    "max": 1200,
+    "defaults": {
+      "free": 120,
+      "subscriber": 120
+    }
+  },
+  "readingSync.appendOpsPerDay": {
+    "type": "integer",
+    "unit": "operations",
+    "min": 1,
+    "max": 20000,
+    "defaults": {
+      "free": 1500,
+      "subscriber": 1500
+    }
+  }
+}

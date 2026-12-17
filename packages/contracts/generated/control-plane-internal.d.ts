@@ -21,6 +21,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/support/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a support ticket */
+        post: operations["createReaderTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List account-owned tickets */
+        post: operations["listReaderTickets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read an owned ticket thread */
+        post: operations["getReaderTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/follow-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add a requested follow-up */
+        post: operations["addReaderTicketMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List private ticket updates and delivered campaigns */
+        post: operations["listSupportInbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/read-inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mark owned inbox items as read */
+        post: operations["markSupportInbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read notification preferences for the authenticated reader */
+        post: operations["getNotificationPreferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/support/set-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update the authenticated reader's notification preferences */
+        post: operations["setNotificationPreferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -264,6 +400,518 @@ export interface operations {
             };
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+        };
+    };
+    createReaderTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        key: string;
+                        /** @enum {string} */
+                        kind: "idea" | "bug";
+                        subject: string;
+                        body: string;
+                        steps?: string;
+                        diagnostics?: {
+                            appVersion: string;
+                            /** @enum {string} */
+                            deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                            /** @enum {string} */
+                            platform: "android" | "web" | "unknown";
+                            osVersion: string;
+                        };
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        reference: number;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        /** Format: date-time */
+                        createdAt: string;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Account quota exhausted */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        error: "support_rate_limited";
+                        /** Format: date-time */
+                        retryAt: string;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    listReaderTickets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        cursor?: string;
+                        limit?: number;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            reference: number;
+                            /** @enum {string} */
+                            status: "new" | "in_review" | "needs_details" | "closed";
+                            /** Format: date-time */
+                            createdAt: string;
+                            revision: number;
+                            /** @enum {string} */
+                            kind: "idea" | "bug";
+                            subject: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            steps: string | null;
+                            diagnostics: {
+                                appVersion: string;
+                                /** @enum {string} */
+                                deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                                /** @enum {string} */
+                                platform: "android" | "web" | "unknown";
+                                osVersion: string;
+                            } | null;
+                        }[];
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    getReaderTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        /** Format: uuid */
+                        id: string;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        reference: number;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        /** Format: date-time */
+                        createdAt: string;
+                        revision: number;
+                        /** @enum {string} */
+                        kind: "idea" | "bug";
+                        subject: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        steps: string | null;
+                        diagnostics: {
+                            appVersion: string;
+                            /** @enum {string} */
+                            deviceClass: "phone" | "tablet" | "desktop" | "unknown";
+                            /** @enum {string} */
+                            platform: "android" | "web" | "unknown";
+                            osVersion: string;
+                        } | null;
+                        messages: {
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            authorKind: "reader" | "staff";
+                            body: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    addReaderTicketMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        key: string;
+                        /** Format: uuid */
+                        id: string;
+                        revision: number;
+                        body: string;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        reference: number;
+                        /** @enum {string} */
+                        status: "new" | "in_review" | "needs_details" | "closed";
+                        /** Format: date-time */
+                        createdAt: string;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Account quota exhausted */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        error: "support_rate_limited";
+                        /** Format: date-time */
+                        retryAt: string;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    listSupportInbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        cursor?: string;
+                        limit?: number;
+                        unread?: boolean;
+                        /** @enum {string} */
+                        locale?: "ar" | "en";
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            title: string;
+                            body: string;
+                            /** @enum {string} */
+                            source: "support" | "campaign";
+                            target: {
+                                /** @enum {string} */
+                                kind: "support" | "library" | "badges" | "contact";
+                                /** Format: uuid */
+                                ticketId?: string;
+                            };
+                            readAt: string | null;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
+                        nextCursor: string | null;
+                        unreadCount: number;
+                        cutoff: string;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    markSupportInbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        ids: string[];
+                    } | {
+                        through: string;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    getNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: Record<string, never>;
+                };
+            };
+        };
+        responses: {
+            /** @description Preferences with opt-out defaults until explicit consent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        newsEnabled: boolean;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
+        };
+    };
+    setNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        newsEnabled: boolean;
+                        revision: number;
+                        /** @enum {string} */
+                        locale: "en" | "ar";
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Preferences updated */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request rejected or dependency unavailable */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        error: string;
+                        message?: string;
+                        /** Format: date-time */
+                        retryAt?: string;
+                    };
+                };
+            };
         };
     };
 }

@@ -1,0 +1,63 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: control-plane-dev
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/invoker-iam-disabled: 'false'
+    run.googleapis.com/minScale: '0'
+    run.googleapis.com/maxScale: '1'
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: '0'
+        autoscaling.knative.dev/maxScale: '1'
+        run.googleapis.com/cpu-throttling: 'true'
+        run.googleapis.com/startup-cpu-boost: 'false'
+    spec:
+      serviceAccountName: '__DEV_RUNTIME_ACCOUNT__'
+      containerConcurrency: 80
+      timeoutSeconds: 30
+      containers:
+        - image: '__DEV_IMAGE_BY_DIGEST__'
+          ports:
+            - containerPort: 8080
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: service
+            - name: IQRA_DB_JDBC_URL
+              value: '__DEV_DB_JDBC_URL__'
+            - name: IQRA_DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: control-plane-dev-db-user
+                  key: '__DEV_DB_USER_VERSION__'
+            - name: IQRA_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: control-plane-dev-db-password
+                  key: '__DEV_DB_PASSWORD_VERSION__'
+            - name: CP_HMAC_KEY_v1
+              valueFrom:
+                secretKeyRef:
+                  name: control-plane-dev-hmac-v1
+                  key: '__DEV_HMAC_VERSION__'
+          resources:
+            limits:
+              cpu: '1'
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /v1/ready
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3

@@ -1,27 +1,30 @@
 import type { operations } from '@iqra/contracts/gateway-public';
 import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger/session-ledger';
-import type { AccessJwt } from '../adapters/crypto/access-jwt';
+import { maxSupportBytes, supportAction, supportMethods, type supportClient } from './support';
+import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
-import { LedgerFailure } from '../core/types';
+import { LedgerFailure, type AppendResult } from '../core/types';
 import { GoogleOAuthFailure } from '../ports/services';
 
 type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
 type RequestData = { origin: string | null; installId: string; appVersion: string };
 const refreshCookie = '__Host-iqra_rt';
 const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
-const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor'];
+const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor', 'idempotency-key'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
+  ['/v1/sync/changes', 'GET'], ['/v1/sync/bootstrap', 'GET'],
 ]);
+const maxReadingBody = 1_048_576;
 
 export function sessionMethod(path: string) {
   return routes.get(path) ?? (deviceRoute.test(path) ? 'DELETE' : undefined);
 }
 
 class RequestFailure extends Error {
-  constructor(readonly code: 'bad_request' | 'csrf_failed' | 'session_revoked', readonly status: number) {
+  constructor(readonly code: 'bad_request' | 'csrf_failed' | 'session_revoked' | 'payload_too_large', readonly status: number) {
     super(code);
   }
 }
@@ -30,38 +33,52 @@ type Dependencies = {
   ledger: SessionLedger;
   jwt: AccessJwt;
   google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
+  support?: ReturnType<typeof supportClient>;
   webOrigins: ReadonlySet<string>;
+  reading?: (identity: SessionIdentity, input: {
+    kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
+  }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
+  appendReading?: (identity: SessionIdentity, body: unknown, applied?: string) => Promise<{
+    body: AppendResult; head: number; needsSync: boolean; configVersion: string;
+  }>;
 };
 
 export class AuthHttp {
   constructor(private readonly deps: Dependencies, private readonly googleDiagnostics = false) {}
 
   async fetch(request: Request): Promise<Response> {
-    const path = new URL(request.url).pathname;
-    const method = sessionMethod(path);
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
+    const append = path === '/v1/sync/changes' && this.deps.appendReading;
+    const standard = sessionMethod(path);
+    const methods = append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : [];
+    const method = request.method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
     const origin = request.headers.get('Origin');
     if (origin && this.deps.webOrigins.has(origin)) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
-      headers.set('Access-Control-Expose-Headers', 'Iqra-Request-Id');
+      headers.set('Access-Control-Expose-Headers', reading
+        ? 'Iqra-Request-Id, Iqra-Config-Version, X-Iqra-Need-Sync, X-Iqra-Sync-Revision, Retry-After'
+        : 'Iqra-Request-Id, Retry-After');
     }
 
     try {
-      if (!method) return new Response(null, { status: 404, headers });
+      if (!methods.length || (reading && !this.deps.reading)) return new Response(null, { status: 404, headers });
       if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
       if (request.method === 'OPTIONS') {
         const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
-        if (!origin || request.headers.get('Access-Control-Request-Method') !== method
+        if (!origin || !methods.includes(request.headers.get('Access-Control-Request-Method') ?? '')
           || requestedHeaders.some(header => !allowHeaders.includes(header.trim().toLowerCase()))) throw forbidden();
-        headers.set('Access-Control-Allow-Methods', method);
+        headers.set('Access-Control-Allow-Methods', methods.join(', '));
         headers.set('Access-Control-Allow-Headers', allowHeaders.join(', '));
         headers.set('Access-Control-Max-Age', '600');
         return new Response(null, { status: 204, headers });
       }
-      if (request.method !== method) {
-        headers.set('Allow', method);
+      if (!methods.includes(method)) {
+        headers.set('Allow', methods.join(', '));
         return new Response(null, { status: 405, headers });
       }
 
@@ -73,6 +90,48 @@ export class AuthHttp {
       const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') ?? '');
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
+      const route = supportAction(path, method);
+      if (route && this.deps.support && this.deps.ledger.authorizeSupport) {
+        if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
+        const retryAt = await this.deps.ledger.authorizeSupport(
+          identity.rk, identity, method !== 'GET' && (route.action === 'read-inbox' || route.action === 'set-preferences' ? 'inbox' : 'ticket'),
+        );
+        if (retryAt !== null) {
+          headers.set('Retry-After', String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))));
+          return Response.json({ error: 'support_rate_limited', retryAt: new Date(retryAt).toISOString() }, { status: 429, headers });
+        }
+        const input = await readSupport(request, route);
+        const response = await this.deps.support(route.action, identity, input);
+        if (response.status === 204 && (route.action === 'read-inbox' || route.action === 'set-preferences')) return new Response(null, { status: 204, headers });
+        if (![200, 201, 400, 404, 409, 413, 422, 429].includes(response.status)) {
+          return Response.json({ error: 'busy' }, { status: 503, headers });
+        }
+        headers.set('Content-Type', 'application/json');
+        const retryAfter = response.headers.get('Retry-After');
+        if (response.status === 429 && retryAfter && /^\d{1,6}$/.test(retryAfter)) headers.set('Retry-After', retryAfter);
+        return new Response(response.body, { status: response.status, headers });
+      }
+      if (route) return Response.json({ error: 'busy' }, { status: 503, headers });
+      if (reading) {
+        const writing = append && request.method === 'POST';
+        const kind = path.endsWith('/changes') ? 'pull' : 'snapshot';
+        const cursor = queryValue(url, kind === 'pull' ? 'after' : 'cursor');
+        const applied = request.headers.get('X-Iqra-Applied-Cursor') ?? undefined;
+        const requestedLimit = queryValue(url, 'limit');
+        if ((!writing && kind === 'pull' && !cursor) || (cursor !== undefined && (!cursor || cursor.length > 4096))
+          || (applied !== undefined && (!applied || applied.length > 4096))
+          || (requestedLimit !== undefined && (!/^[0-9]{1,3}$/.test(requestedLimit)
+            || Number(requestedLimit) < 1 || Number(requestedLimit) > 200))) throw badRequest();
+        if (writing && url.search) throw badRequest();
+        const result = writing
+          ? await append(identity, await readJson(request, maxReadingBody), applied)
+          : await this.deps.reading!(identity, { kind, cursor, applied,
+            limit: requestedLimit === undefined ? 50 : Number(requestedLimit), requestId });
+        headers.set('X-Iqra-Sync-Revision', String(result.head));
+        headers.set('X-Iqra-Need-Sync', String(result.needsSync));
+        headers.set('Iqra-Config-Version', result.configVersion);
+        return Response.json(result.body, { headers });
+      }
       if (path === '/v1/me') {
         return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
       }
@@ -99,7 +158,19 @@ export class AuthHttp {
       if (this.googleDiagnostics && path === '/v1/auth/google' && error instanceof GoogleOAuthFailure && error.diagnostic) {
         console.warn({ event: 'iqra_google_sign_in_failed', requestId, ...error.diagnostic });
       }
+      if (reading && error instanceof LedgerFailure) {
+        const detail = error.detail;
+        if (detail.code === 'too_large') {
+          return Response.json({ error: detail.code, message: detail.code, maxBytes: detail.maxBytes }, { status: 413, headers });
+        }
+        if (detail.code === 'rate_limited') {
+          headers.set('Retry-After', String(detail.retryAfterSec));
+          return Response.json({ error: detail.code, message: 'Reading sync rate limit exceeded',
+            limit: detail.limit, retryAfterSec: detail.retryAfterSec }, { status: 429, headers });
+        }
+      }
       const { status, code } = errorResponse(error);
+      if (reading) return Response.json({ error: code, message: code }, { status, headers });
       return Response.json({ error: code }, { status, headers });
     }
   }
@@ -156,6 +227,12 @@ export class AuthHttp {
   }
 }
 
+function queryValue(url: URL, name: string) {
+  const values = url.searchParams.getAll(name);
+  if (values.length > 1) throw badRequest();
+  return values[0];
+}
+
 function validHeader(value: string | null, max: number): string {
   if (!value || value.length > max || /[\s,]/.test(value)) throw badRequest();
   return value;
@@ -165,7 +242,7 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
+async function readJson(request: Request, maxBytes = 8192): Promise<Record<string, unknown>> {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json' || !request.body) {
     throw badRequest();
   }
@@ -178,8 +255,10 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > 8192) {
+      if (size > maxBytes) {
         void reader.cancel().catch(() => undefined);
+        if (maxBytes === maxSupportBytes) throw new RequestFailure('payload_too_large', 413);
+        if (maxBytes === maxReadingBody) throw new LedgerFailure({ code: 'too_large', maxBytes });
         throw badRequest();
       }
       json += decoder.decode(part.value, { stream: true });
@@ -187,11 +266,53 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     const value: unknown = JSON.parse(json + decoder.decode());
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest();
     return value as Record<string, unknown>;
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestFailure || error instanceof LedgerFailure) throw error;
     throw badRequest();
   } finally {
     reader.releaseLock();
   }
+}
+
+async function readSupport(request: Request, route: NonNullable<ReturnType<typeof supportAction>>) {
+  if (route.action === 'detail') return { id: route.id };
+  if (route.action === 'preferences') return {};
+  if (route.action === 'set-preferences') {
+    const input = await readJson(request, maxSupportBytes);
+    if (Object.keys(input).length !== 3 || typeof input.newsEnabled !== 'boolean'
+      || (input.locale !== 'ar' && input.locale !== 'en')
+      || typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision) || input.revision < 1) throw badRequest();
+    return input;
+  }
+  if (route.action === 'list' || route.action === 'inbox') {
+    const params = new URL(request.url).searchParams;
+    const cursor = params.get('cursor');
+    const limit = params.get('limit');
+    const unread = params.get('unread');
+    const locale = params.get('locale');
+    const allowed = route.action === 'inbox' ? ['cursor', 'limit', 'unread', 'locale'] : ['cursor', 'limit'];
+    if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length > 1)
+      || (unread !== null && unread !== 'true' && unread !== 'false')
+      || (locale !== null && locale !== 'ar' && locale !== 'en')
+      || (cursor !== null && (!cursor || cursor.length > 128))
+      || (limit !== null && (!/^\d{1,2}$/.test(limit) || Number(limit) < 1 || Number(limit) > 50))) throw badRequest();
+    return {
+      ...(cursor && { cursor }), ...(limit && { limit: Number(limit) }),
+      ...(unread !== null && { unread: unread === 'true' }), ...(locale && { locale }),
+    };
+  }
+  if (route.action === 'read-inbox') {
+    const input = await readJson(request, maxSupportBytes);
+    if (Object.keys(input).length !== 1 || (!('ids' in input) && !('through' in input))) throw badRequest();
+    return input;
+  }
+  const key = request.headers.get('Idempotency-Key');
+  if (!key || !/^[A-Za-z0-9_-]{1,128}$/.test(key)) throw badRequest();
+  const input = await readJson(request, maxSupportBytes);
+  const allowed = route.action === 'create'
+    ? ['kind', 'subject', 'body', 'steps', 'diagnostics'] : ['revision', 'body'];
+  if (Object.keys(input).some(field => !allowed.includes(field))) throw badRequest();
+  return { ...input, key, ...(route.id && { id: route.id }) };
 }
 
 function requireCsrf(request: Request, origin: string | null) {
@@ -222,6 +343,8 @@ function errorResponse(error: unknown) {
       case 'bad_request': return { code, status: 400 };
       case 'consent_required': return { code, status: 409 };
       case 'not_found': return { code, status: 404 };
+      case 'reset_required': return { code, status: 410 };
+      case 'feature_disabled':
       case 'account_suspended': return { code, status: 403 };
       case 'session_revoked':
       case 'token_expired': return { code, status: 401 };

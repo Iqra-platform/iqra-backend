@@ -165,3 +165,12 @@ export async function deletionProvider(env: ProviderEnv) {
 async function unwrapGrant(crypto: Pick<WebCrypto, 'open'>, grant: Grant) {
   return new TextDecoder('utf-8', { fatal: true }).decode(await crypto.open(new Uint8Array(grant.refresh_enc), grant.key_version));
 }
+
+export async function refreshAppDataGrant(sql: SqlStorage, env: ProviderEnv) {
+  const grant = sql.exec<Grant>('SELECT refresh_enc,key_version,scopes,status FROM google_grant WHERE id=1').toArray()[0];
+  if (!grant || grant.status !== 'ok' || !grant.scopes.split(/\s+/).some(scope => appDataScopes.has(scope))) {
+    throw new Error('Missing Drive app data grant');
+  }
+  const { oauth, crypto } = await deletionProvider(env);
+  return oauth.refresh(await unwrapGrant(crypto, grant));
+}

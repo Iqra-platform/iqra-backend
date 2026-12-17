@@ -3,6 +3,7 @@ import { env, exports } from 'cloudflare:workers';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { base64url, decodeJwt, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, expect, it, vi } from 'vitest';
+import { canonicalServiceRequest, serviceKey, toHex } from '../src/adapters/crypto/service-signature';
 import { buildAuth } from '../src/http/auth-runtime';
 
 const origin = 'https://dev-app.example.test';
@@ -24,7 +25,7 @@ beforeAll(async () => {
   spki = await exportSPKI(iqra.publicKey);
 });
 
-async function fixture(diagnostics = false) {
+async function fixture(diagnostics = false, support?: Pick<Fetcher, 'fetch'>) {
   const key = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const prefix = crypto.randomUUID();
   const google = vi.fn<typeof fetch>(async (resource, init) => {
@@ -43,7 +44,7 @@ async function fixture(diagnostics = false) {
     });
   });
   const handler = await buildAuth({
-    READER_LEDGER: env.READER_LEDGER, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
+    READER_LEDGER: env.READER_LEDGER, SUPPORT_ENABLED: 'true', SUPPORT_CONTROL_PLANE: support, SUPPORT_HMAC_KEY_v1: key, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
     AUTH_GOOGLE_DIAGNOSTICS: diagnostics ? 'true' : undefined,
     AUTH_JWT_ISSUER: gateway, AUTH_JWT_AUDIENCE: 'iqra-dev-test', GOOGLE_CLIENT_ID: clientId,
     GOOGLE_CLIENT_SECRET: 'synthetic-secret', ROUTING_SECRET: key, TOKEN_KEY_v1: key,
@@ -53,6 +54,26 @@ async function fixture(diagnostics = false) {
   const headers = { Origin: origin, 'Iqra-Install-Id': 'reader-install', 'Iqra-App-Version': version, 'X-Iqra-Csrf': '1' };
   return {
     google,
+    supportKey: key,
+    notifications: (token: string, query: string, body?: object) => handler.fetch(new Request(
+      gateway + '/v1/me/notifications' + (body ? '/read' : query), {
+        method: body ? 'POST' : 'GET',
+        headers: { ...headers, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      },
+    )),
+    preferences: (token: string, body?: object, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + '/v1/me/notifications/preferences', {
+        method: body ? 'PUT' : 'GET',
+        headers: { ...headers, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...custom },
+        body: body ? JSON.stringify(body) : undefined,
+      })),
+    ticket: (token: string, value: unknown, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + '/v1/me/tickets', {
+        method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + token,
+          'Idempotency-Key': 'synthetic-request-99', 'Content-Type': 'application/json', ...custom },
+        body: JSON.stringify(value),
+      })),
     readerKey: async () => {
       const hmac = await crypto.subtle.importKey('raw', Uint8Array.from(base64url.decode(key)),
         { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -303,4 +324,76 @@ it('rolls back both account and grant if creating the first outbox row fails', a
     grants: state.storage.sql.exec('SELECT id FROM google_grant').toArray().length,
     sessions: state.storage.sql.exec('SELECT sid FROM sessions').toArray().length,
   }))).toEqual({ accounts: 0, grants: 0, sessions: 0 });
+});
+
+it('authenticates, signs, bounds and throttles support submissions in the reader ledger', async () => {
+  const seen: Request[] = [];
+  const invoker = { fetch: (url: URL, init: RequestInit) => {
+    seen.push(new Request(url, init));
+    return Promise.resolve(Response.json({ id: 'test-ticket' }, { status: 201 }));
+  } } as Pick<Fetcher, 'fetch'>;
+  const f = await fixture(false, invoker);
+  const { accessToken } = await session(await f.signIn());
+  const payload = { kind: 'idea', subject: 'اقتراح', body: 'تجربة' };
+  expect((await f.ticket('bad', payload)).status).toBe(401);
+  expect((await f.ticket(accessToken, payload, { 'X-Iqra-Csrf': '0' })).status).toBe(403);
+  expect((await f.ticket(accessToken, { ...payload, accountId: 'different' })).status).toBe(400);
+  expect((await f.ticket(accessToken, { ...payload, body: 'a'.repeat(24_576) })).status).toBe(413);
+  expect((await f.ticket(accessToken, payload)).status).toBe(201);
+  const forwarded = seen[0];
+  expect(new URL(forwarded.url).pathname).toBe('/internal/support/create');
+  const bytes = new Uint8Array(await forwarded.arrayBuffer());
+  const envelope = JSON.parse(new TextDecoder().decode(bytes));
+  expect(envelope).toEqual({
+    accountId: decodeJwt(accessToken).sub, rk: await f.readerKey(),
+    input: { ...payload, key: 'synthetic-request-99' },
+  });
+  const timestamp = forwarded.headers.get('Iqra-Signature')!.split(',')[0].slice(2);
+  const expected = await canonicalServiceRequest(timestamp, 'POST', '/internal/support/create', bytes);
+  const signature = toHex(new Uint8Array(await crypto.subtle.sign('HMAC', await serviceKey(f.supportKey, 'sign'), expected.bytes)));
+  expect(forwarded.headers.get('Iqra-Signature')).toBe('t=' + timestamp + ',v1=' + signature);
+  const stub = env.READER_LEDGER.getByName(await f.readerKey());
+  await evictDurableObject(stub);
+  const persistedAttempts = await runInDurableObject(stub, (_instance, state) => state.storage.kv.get('support-attempt-window'));
+  expect(persistedAttempts).toMatchObject({ count: 3 });
+  const rest = await Promise.all(Array.from({ length: 41 }, () => f.ticket(accessToken, payload)));
+  expect(rest.find(response => response.status === 429)?.headers.get('Retry-After')).toMatch(/^\d+$/);
+});
+
+it('routes authenticated support notifications and marks their cursor read', async () => {
+  const seen: Array<{ path: string; input: object }> = [];
+  const invoker = { fetch: async (url: URL, init: RequestInit) => {
+    const input = (await new Request(url, init).json<{ input: object }>()).input;
+    seen.push({ path: url.pathname, input });
+    if (url.pathname.endsWith('/read-inbox')) return new Response(null, { status: 204 });
+    return Response.json({ items: [], nextCursor: null, unreadCount: 0, cutoff: 'opaque' });
+  } } as Pick<Fetcher, 'fetch'>;
+  const f = await fixture(false, invoker);
+  const { accessToken } = await session(await f.signIn());
+  const response = await f.notifications(accessToken, '?unread=true&locale=ar&limit=20');
+  expect(response.status).toBe(200);
+  expect(await f.notifications(accessToken, '?locale=ar&locale=en').then(value => value.status)).toBe(400);
+  expect(await f.notifications(accessToken, '', { through: 'opaque' }).then(value => value.status)).toBe(204);
+  expect(seen).toEqual([
+    { path: '/internal/support/inbox', input: { unread: true, locale: 'ar', limit: 20 } },
+    { path: '/internal/support/read-inbox', input: { through: 'opaque' } },
+  ]);
+});
+
+it('authenticates notification preference reads and revisioned writes', async () => {
+  const forwarded: object[] = [];
+  const invoker = { fetch: async (url: URL, init: RequestInit) => {
+    const envelope = await new Request(url, init).json<{ input: object }>();
+    forwarded.push({ action: url.pathname.split('/').at(-1), input: envelope.input });
+    return url.pathname.endsWith('/set-preferences') ? new Response(null, { status: 204 })
+      : Response.json({ newsEnabled: false, revision: 1 });
+  } } as Pick<Fetcher, 'fetch'>;
+  const f = await fixture(false, invoker);
+  const { accessToken } = await session(await f.signIn());
+  const update = { newsEnabled: true, locale: 'ar', revision: 1 };
+  expect((await f.preferences(accessToken, update, { 'X-Iqra-Csrf': '0' })).status).toBe(403);
+  expect((await f.preferences(accessToken, { ...update, accountId: 'other' })).status).toBe(400);
+  expect(await (await f.preferences(accessToken)).json()).toEqual({ newsEnabled: false, revision: 1 });
+  expect((await f.preferences(accessToken, update)).status).toBe(204);
+  expect(forwarded).toEqual([{ action: 'preferences', input: {} }, { action: 'set-preferences', input: update }]);
 });

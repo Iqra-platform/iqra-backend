@@ -1,0 +1,16 @@
+**
+!control-plane/
+!control-plane/gradlew
+!control-plane/build.gradle
+!control-plane/settings.gradle
+!control-plane/gradle/
+!control-plane/gradle/**
+!control-plane/src/
+!control-plane/src/main/
+!control-plane/src/main/**
+!packages/
+!packages/contracts/
+!packages/contracts/messages/
+!packages/contracts/messages/*.schema.json
+!packages/contracts/generated/
+!packages/contracts/generated/limits.json

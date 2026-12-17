@@ -1246,7 +1246,8 @@ paths:
                       type: boolean
                   limits:
                     type: object
-                    additionalProperties: false
+                    additionalProperties:
+                      $ref: '#/components/schemas/PlanLimitOverrides'
                     properties:
                       free:
                         type: object
@@ -1444,6 +1445,863 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+  /admin/support/policy:
+    get:
+      operationId: getSupportPolicy
+      summary: Read the effective global support submission limits as owner
+      responses:
+        '200':
+          description: Effective limits and revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportRatePolicy'
+        '401':
+          description: Admin authentication required
+        '403':
+          description: Owner role required
+        '503':
+          description: Support policy store unavailable
+    put:
+      operationId: replaceSupportPolicy
+      summary: Replace global support submission limits as owner
+      description: Requires the current revision. Per-hour quota must be no greater than per-day quota. An update and its audit entry commit together.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, cooldownSeconds, perHour, perDay]
+              properties:
+                revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+                cooldownSeconds: { type: integer, minimum: 10, maximum: 3600 }
+                perHour: { type: integer, minimum: 1, maximum: 60 }
+                perDay: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          description: Effective limits and revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SupportRatePolicy'
+        '401':
+          description: Admin authentication required
+        '403':
+          description: Owner role required
+        '409':
+          description: Stale support policy revision
+        '413':
+          description: Request exceeds the size limit
+        '422':
+          description: Invalid limits or reason
+        '503':
+          description: Support policy store unavailable
+  /admin/tickets:
+    get:
+      operationId: listSupportTickets
+      summary: List support requests
+      parameters:
+        - name: kind
+          in: query
+          schema: &a3
+            type: string
+            enum:
+              - idea
+              - bug
+        - name: status
+          in: query
+          schema: &a2
+            type: string
+            enum:
+              - new
+              - in_review
+              - needs_details
+              - closed
+        - name: reference
+          in: query
+          schema: &a1
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+        - name: cursor
+          in: query
+          schema: &a5
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Ticket page
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: &a6
+                          type: string
+                          format: uuid
+                        reference: *a1
+                        status: *a2
+                        createdAt: &a4
+                          type: string
+                          format: date-time
+                        revision: *a1
+                        kind: *a3
+                        subject: &a7
+                          type: string
+                          minLength: 1
+                          maxLength: 80
+                        updatedAt: *a4
+                        steps: &a8
+                          anyOf:
+                            - type: string
+                              minLength: 0
+                              maxLength: 1000
+                            - type: "null"
+                        diagnostics: &a9
+                          anyOf:
+                            - type: object
+                              additionalProperties: false
+                              properties:
+                                appVersion:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 32
+                                deviceClass:
+                                  type: string
+                                  enum:
+                                    - phone
+                                    - tablet
+                                    - desktop
+                                    - unknown
+                                platform:
+                                  type: string
+                                  enum:
+                                    - android
+                                    - web
+                                    - unknown
+                                osVersion:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 32
+                              required:
+                                - appVersion
+                                - deviceClass
+                                - platform
+                                - osVersion
+                            - type: "null"
+                      required:
+                        - id
+                        - reference
+                        - status
+                        - createdAt
+                        - revision
+                        - kind
+                        - subject
+                        - updatedAt
+                        - steps
+                        - diagnostics
+                  nextCursor:
+                    anyOf:
+                      - *a5
+                      - type: "null"
+                required:
+                  - items
+                  - nextCursor
+        default: &a10
+          description: Request rejected or dependency unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 240
+                  retryAt: *a4
+                required:
+                  - error
+  /admin/tickets/{id}:
+    parameters:
+      - &a11
+        in: path
+        name: id
+        required: true
+        schema: *a6
+    get:
+      operationId: getSupportTicket
+      summary: Read a support request
+      responses:
+        "200":
+          description: Ticket thread
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id: *a6
+                  reference: *a1
+                  status: *a2
+                  createdAt: *a4
+                  revision: *a1
+                  kind: *a3
+                  subject: *a7
+                  updatedAt: *a4
+                  steps: *a8
+                  diagnostics: *a9
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: *a6
+                        authorKind:
+                          type: string
+                          enum:
+                            - reader
+                            - staff
+                        body:
+                          type: string
+                          minLength: 1
+                          maxLength: 2000
+                        createdAt: *a4
+                      required:
+                        - id
+                        - authorKind
+                        - body
+                        - createdAt
+                required:
+                  - id
+                  - reference
+                  - status
+                  - createdAt
+                  - revision
+                  - kind
+                  - subject
+                  - updatedAt
+                  - steps
+                  - diagnostics
+                  - messages
+        default: *a10
+  /admin/tickets/{id}/updates:
+    parameters:
+      - *a11
+    post:
+      operationId: updateSupportTicket
+      summary: Reply or change status
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: *a1
+                status: *a2
+                body:
+                  type: string
+                  minLength: 1
+                  maxLength: 2000
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+              required:
+                - revision
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  id: *a6
+                  status: *a2
+                  revision: *a1
+                required:
+                  - id
+                  - status
+                  - revision
+        default: *a10
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]+$
+  /admin/plans:
+    get:
+      operationId: listPlanCatalog
+      summary: Read the current bilingual plan catalog as an owner
+      responses:
+        '200':
+          description: Published catalog and current plan write capability
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision, writable, plans]
+                properties:
+                  revision:
+                    type: integer
+                    minimum: 0
+                  writable:
+                    const: false
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [code, nameAr, nameEn, active, accounts, archiveBlocked]
+                      properties:
+                        code:
+                          type: string
+                        nameAr:
+                          type: string
+                        nameEn:
+                          type: string
+                        active:
+                          type: boolean
+                        accounts:
+                          type: integer
+                          minimum: 0
+                        archiveBlocked:
+                          type: boolean
+        '403':
+          $ref: '#/components/responses/Error403'
+        '503':
+          $ref: '#/components/responses/Error503'
+    post:
+      operationId: createPlanCatalogTier
+      summary: Create a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, code, nameAr, nameEn, templateCode]
+              properties:
+                revision: {type: integer, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+                code: {type: string, pattern: '^[a-z][a-z0-9_]{1,39}$'}
+                nameAr: {type: string, minLength: 1, maxLength: 40}
+                nameEn: {type: string, minLength: 1, maxLength: 40}
+                templateCode: {type: string}
+      responses:
+        '201':
+          description: Tier published and visible in the catalog
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+  /admin/plans/{code}:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema: {type: string, pattern: '^[a-z][a-z0-9_]{1,39}$'}
+    patch:
+      operationId: editPlanCatalogTier
+      summary: Edit a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required: [revision, reason, nameAr, nameEn]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  reason: {type: string, minLength: 1, maxLength: 2000}
+                  nameAr: {type: string, minLength: 1, maxLength: 40}
+                  nameEn: {type: string, minLength: 1, maxLength: 40}
+              - type: object
+                additionalProperties: false
+                required: [revision, reason, active]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  reason: {type: string, minLength: 1, maxLength: 2000}
+                  active: {type: boolean}
+      responses:
+        '204': {description: Catalog update acknowledged}
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+    delete:
+      operationId: archivePlanCatalogTier
+      summary: Archive a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, confirmed]
+              properties:
+                revision: {type: integer, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+                confirmed: {const: true}
+      responses:
+        '204': {description: Catalog update acknowledged}
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+  /admin/plans/{code}/limits:
+    parameters:
+    - in: path
+      name: code
+      required: true
+      schema: {type: string, pattern: '^[a-z][a-z0-9_]{1,39}$'}
+    put:
+      operationId: limitsPlanCatalogTier
+      summary: Limits a catalog tier as the owner
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, reason, limits]
+              properties:
+                revision: {type: integer, minimum: 0}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+                limits: { $ref: '#/components/schemas/PlanLimitOverrides' }
+      responses:
+        '204': {description: Catalog update acknowledged}
+        '202':
+          description: Waiting for Gateway acknowledgement. Retry the same request and idempotency key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlanOperation' }
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Stale catalog revision, reused key, duplicate or protected plan, or plan references
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          $ref: '#/components/responses/Error503'
+  /admin/campaigns:
+    get:
+      operationId: listCampaignDrafts
+      summary: List saved campaign drafts
+      parameters:
+        - in: query
+          name: cursor
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Draft page
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items: &a9
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        id: &a11
+                          type: string
+                          format: uuid
+                        revision: &a12
+                          type: integer
+                          minimum: 1
+                          maximum: 9007199254740991
+                        updatedAt: &a14
+                          type: string
+                          format: date-time
+                        titleAr: &a1
+                          type: string
+                          minLength: 1
+                          maxLength: 60
+                        bodyAr: &a2
+                          type: string
+                          minLength: 1
+                          maxLength: 240
+                        titleEn: &a3
+                          type: string
+                          minLength: 1
+                          maxLength: 60
+                        bodyEn: &a4
+                          type: string
+                          minLength: 1
+                          maxLength: 240
+                        channel: &a5
+                          type: string
+                          enum:
+                            - in_app
+                            - push
+                            - both
+                        planCode: &a6
+                          anyOf:
+                            - type: string
+                              minLength: 1
+                              maxLength: 40
+                            - type: "null"
+                        accountAge: &a7
+                          type: string
+                          enum:
+                            - all
+                            - under_7_days
+                            - days_7_to_29
+                            - at_least_30_days
+                        destination: &a8
+                          type: string
+                          enum:
+                            - library
+                            - badges
+                            - support
+                      required:
+                        - id
+                        - revision
+                        - updatedAt
+                        - titleAr
+                        - bodyAr
+                        - titleEn
+                        - bodyEn
+                        - channel
+                        - planCode
+                        - accountAge
+                        - destination
+                  nextCursor:
+                    anyOf:
+                      - type: string
+                        minLength: 1
+                        maxLength: 128
+                      - type: "null"
+                required:
+                  - items
+                  - nextCursor
+        default: &a10
+          description: Request rejected or dependency unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  error:
+                    type: string
+                    minLength: 1
+                    maxLength: 80
+                  message:
+                    type: string
+                    minLength: 1
+                    maxLength: 240
+                required:
+                  - error
+                  - message
+    post:
+      operationId: createCampaignDraft
+      summary: Create a bilingual campaign draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                titleAr: *a1
+                bodyAr: *a2
+                titleEn: *a3
+                bodyEn: *a4
+                channel: *a5
+                planCode: *a6
+                accountAge: *a7
+                destination: *a8
+              required:
+                - titleAr
+                - bodyAr
+                - titleEn
+                - bodyEn
+                - channel
+                - planCode
+                - accountAge
+                - destination
+      responses:
+        "201":
+          description: Success
+          content:
+            application/json:
+              schema: *a9
+        default: *a10
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]+$
+  /admin/campaigns/{id}:
+    parameters:
+      - &a13
+        in: path
+        name: id
+        required: true
+        schema: *a11
+    put:
+      operationId: updateCampaignDraft
+      summary: Update a draft at a known revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                titleAr: *a1
+                bodyAr: *a2
+                titleEn: *a3
+                bodyEn: *a4
+                channel: *a5
+                planCode: *a6
+                accountAge: *a7
+                destination: *a8
+                revision: *a12
+              required:
+                - titleAr
+                - bodyAr
+                - titleEn
+                - bodyEn
+                - channel
+                - planCode
+                - accountAge
+                - destination
+                - revision
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: *a9
+        default: *a10
+  /admin/campaigns/{id}/preview:
+    parameters:
+      - *a13
+    post:
+      operationId: previewCampaignDraft
+      summary: Estimate matching accounts for one draft revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: *a12
+              required:
+                - revision
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  revision: *a12
+                  cutoff: *a14
+                  matchingAccounts:
+                    type: integer
+                    minimum: 0
+                  deliveryEstimateAvailable:
+                    const: false
+                  confirmation:
+                    anyOf:
+                      - type: string
+                        format: uuid
+                      - type: "null"
+                  eligibleAccounts:
+                    type: integer
+                    minimum: 0
+                  withinLimit:
+                    type: boolean
+                required:
+                  - revision
+                  - cutoff
+                  - matchingAccounts
+                  - deliveryEstimateAvailable
+                  - confirmation
+                  - eligibleAccounts
+                  - withinLimit
+        default: *a10
+  /admin/campaigns/{id}/send:
+    parameters:
+      - *a13
+    post:
+      operationId: sendInAppCampaign
+      summary: Deliver a confirmed in-app campaign to opted-in readers
+      description: The prior preview must be current. Replaying the committed confirmation returns the same result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: *a12
+                confirmation:
+                  type: string
+                  format: uuid
+                confirmAll:
+                  type: boolean
+              required:
+                - revision
+                - confirmation
+                - confirmAll
+      responses:
+        "200":
+          description: Accounts receiving the campaign in their inbox
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  deliveredAccounts:
+                    type: integer
+                    minimum: 1
+                    maximum: 200
+                required:
+                  - deliveredAccounts
+        default: *a10
 components:
   securitySchemes:
     cloudflareAccess:
@@ -1453,6 +2311,30 @@ components:
       description: Cloudflare Access assertion. The control plane also authorizes
         the admin role.
   schemas:
+    SupportRatePolicy:
+      type: object
+      required: [revision, cooldownSeconds, perHour, perDay]
+      properties:
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        cooldownSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        perHour: { type: integer, minimum: 1, maximum: 60 }
+        perDay: { type: integer, minimum: 1, maximum: 200 }
+    PlanLimitOverrides:
+      type: object
+      additionalProperties:
+        anyOf:
+        - type: number
+          minimum: 0
+        - type: array
+          items:
+            type: integer
+            minimum: 0
+    PlanOperation:
+      type: object
+      additionalProperties: false
+      required: [operationId]
+      properties:
+        operationId: {type: string, format: uuid}
     Error:
       type: object
       additionalProperties: false

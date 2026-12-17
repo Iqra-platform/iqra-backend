@@ -1,0 +1,32 @@
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+spring:
+  liquibase:
+    enabled: false
+  lifecycle:
+    timeout-per-shutdown-phase: 8s
+---
+spring:
+  config:
+    activate:
+      on-profile: "!service"
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+---
+spring:
+  config:
+    activate:
+      on-profile: service
+  datasource:
+    url: ${IQRA_DB_JDBC_URL}
+    username: ${IQRA_DB_USER}
+    password: ${IQRA_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 4
+      minimum-idle: 0
+      connection-timeout: 5000
+      initialization-fail-timeout: -1

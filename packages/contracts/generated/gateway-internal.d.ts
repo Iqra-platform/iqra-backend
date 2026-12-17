@@ -557,6 +557,13 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description Required once a revisioned Control Plane has published settings. */
+                    controlRevision?: number;
+                    /**
+                     * @description A revisioned authoritative set of dynamic tiers. Every dynamic tier needs a complete numeric and list policy. Legacy tiers retain their sparse overrides.
+                     * @constant
+                     */
+                    planCatalog?: true;
                     switches?: {
                         [key: string]: boolean;
                     };
@@ -566,6 +573,10 @@ export interface operations {
                         };
                         subscriber?: {
                             [key: string]: number | boolean | number[];
+                        };
+                    } & {
+                        [key: string]: {
+                            [key: string]: number | number[];
                         };
                     };
                     reason: string;
@@ -583,6 +594,15 @@ export interface operations {
             400: components["responses"]["Error400"];
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+            /** @description Stale or conflicting Control Plane settings revision */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     createDevSession: {

@@ -17,3 +17,27 @@ databaseChangeLog:
   - include:
       file: 004-app-grants.sql
       relativeToChangelogFile: true
+  - include:
+      file: 005-event-projections.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 006-admin-control-settings.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 007-support.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 008-plan-catalog-names.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 009-campaign-drafts.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 010-support-policy.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 011-campaign-delivery.sql
+      relativeToChangelogFile: true
+  - include:
+      file: 012-plan-catalog-publication.sql
+      relativeToChangelogFile: true
