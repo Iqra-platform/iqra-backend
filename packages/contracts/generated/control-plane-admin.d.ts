@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/admin/customers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Page observed customer accounts */
+        get: operations["listAdminCustomers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/customer-subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Page recorded subscriptions for observed accounts */
+        get: operations["listAdminCustomerSubscriptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/readers": {
         parameters: {
             query?: never;
@@ -590,6 +624,131 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAdminCustomers: {
+        parameters: {
+            query?: {
+                accountId?: string;
+                plan?: string;
+                state?: "active" | "throttled" | "suspended" | "blocked";
+                /** @description Inclusive date in Africa/Cairo */
+                from?: string;
+                /** @description Inclusive date in Africa/Cairo */
+                through?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Observed accounts ordered by immutable ID */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: date-time */
+                            joinedAt: string;
+                            planCode: string;
+                            state: string;
+                            maskedEmail: string | null;
+                        }[];
+                        /** Format: uuid */
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Invalid filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires owner or support role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAdminCustomerSubscriptions: {
+        parameters: {
+            query?: {
+                accountId?: string;
+                plan?: string;
+                state?: "active" | "throttled" | "suspended" | "blocked";
+                /** @description Inclusive date in Africa/Cairo */
+                from?: string;
+                /** @description Inclusive date in Africa/Cairo */
+                through?: string;
+                cursor?: string;
+                limit?: number;
+                source?: "play" | "web" | "manual";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stored subscription records ordered by immutable ID. No payment or provider identifiers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            account: {
+                                /** Format: uuid */
+                                id: string;
+                                /** Format: date-time */
+                                joinedAt: string;
+                                planCode: string;
+                                state: string;
+                                maskedEmail: string | null;
+                            };
+                            planCode: string;
+                            /** @enum {string} */
+                            source: "play" | "web" | "manual";
+                            status: string;
+                            /** Format: date-time */
+                            startedAt: string;
+                            /** Format: date-time */
+                            periodEnd: string | null;
+                        }[];
+                        /** Format: uuid */
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Invalid filter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires owner or support role */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     searchReaders: {
         parameters: {
             query: {
