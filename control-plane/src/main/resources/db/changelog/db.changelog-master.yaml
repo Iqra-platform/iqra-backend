@@ -41,3 +41,6 @@ databaseChangeLog:
   - include:
       file: 012-plan-catalog-publication.sql
       relativeToChangelogFile: true
+  - include:
+      file: 013-admin-v3-persistence.sql
+      relativeToChangelogFile: true

@@ -1,0 +1,160 @@
+package org.iqra.controlplane.admin;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import java.sql.Date;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.UUID;
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@Profile("service")
+class AdminUsageReportController {
+    private final JdbcTemplate db;
+    private final ObjectMapper json;
+    private static final int MAX_REFRESH_DAYS = 31;
+
+    AdminUsageReportController(JdbcTemplate db, ObjectMapper json) {
+        this.db = db;
+        this.json = json;
+    }
+
+    record Snapshot(UUID id, LocalDate from, LocalDate through, Instant generatedAt,
+                    JsonNode coverage, JsonNode metrics) {}
+
+    @GetMapping("/admin/reports/usage")
+    ResponseEntity<Snapshot> get(HttpServletRequest request, @RequestParam LocalDate from,
+                                @RequestParam LocalDate through) {
+        authorize(request, false);
+        validate(from, through);
+        return privateResponse(latest(from, through));
+    }
+
+    @PostMapping("/admin/reports/usage")
+    @Transactional
+    public ResponseEntity<Snapshot> refresh(HttpServletRequest request, @RequestParam LocalDate from,
+                                             @RequestParam LocalDate through) {
+        authorize(request, true);
+        validate(from, through);
+        if (ChronoUnit.DAYS.between(from, through) + 1 > MAX_REFRESH_DAYS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose at most 31 UTC days");
+        }
+
+        db.execute("SET LOCAL statement_timeout = '5s'");
+        Boolean acquired = db.queryForObject("SELECT pg_try_advisory_xact_lock(?)", Boolean.class, 7_913_370_013L);
+        if (!Boolean.TRUE.equals(acquired)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Report refresh in progress");
+        var snapshot = latest(from, through);
+        if (snapshot != null && snapshot.generatedAt().isAfter(Instant.now().minusSeconds(300))) {
+            return privateResponse(snapshot);
+        }
+
+        var lastRefresh = db.query("SELECT generated_at FROM iqra.admin_report_snapshots ORDER BY generated_at DESC LIMIT 1",
+                (row, index) -> row.getTimestamp(1).toInstant()).stream().findFirst();
+        if (lastRefresh.isPresent() && lastRefresh.get().isAfter(Instant.now().minusSeconds(60))) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Wait before refreshing another report");
+        }
+        // Report observed records only. A date with a report does not imply that all accounts have reported.
+        var coverage = json.createObjectNode()
+                .put("status", "observed_only")
+                .put("timezone", "UTC")
+                .put("requestedDays", ChronoUnit.DAYS.between(from, through) + 1);
+        var metrics = json.createObjectNode();
+        db.query("""
+                SELECT count(DISTINCT day) AS days, count(*) AS reports, count(DISTINCT account_id) AS accounts,
+                       sum(sync_reads) AS reads, sum(sync_writes) AS writes, sum(sync_checks) AS checks,
+                       sum(up_bytes) AS upload, sum(down_bytes) AS download, sum(drive_units) AS drive
+                FROM iqra.reader_usage_daily
+                WHERE day >= ? AND day <= ?
+                """, row -> {
+            long reports = row.getLong("reports");
+            coverage.put("daysWithSamples", row.getLong("days"));
+            coverage.put("dailyReports", reports);
+            if (reports > 0) {
+                metrics.put("observedAccounts", row.getLong("accounts"));
+                metrics.set("syncReadOperations", json.valueToTree(row.getBigDecimal("reads")));
+                metrics.set("syncWriteOperations", json.valueToTree(row.getBigDecimal("writes")));
+                metrics.set("syncCheckOperations", json.valueToTree(row.getBigDecimal("checks")));
+                metrics.set("bookUploadBytes", json.valueToTree(row.getBigDecimal("upload")));
+                metrics.set("bookDownloadBytes", json.valueToTree(row.getBigDecimal("download")));
+                metrics.set("driveUnits", json.valueToTree(row.getBigDecimal("drive")));
+            }
+        }, Date.valueOf(from), Date.valueOf(through));
+
+        var denials = json.createArrayNode();
+        db.query("""
+                SELECT limit_key, time_window, count(*) AS operations, count(DISTINCT account_id) AS accounts
+                FROM iqra.usage_threshold_events
+                WHERE blocked AND at >= ? AND at < ?
+                GROUP BY limit_key, time_window ORDER BY limit_key, time_window
+                """, row -> {
+            denials.addObject().put("limitKey", row.getString("limit_key"))
+                    .put("window", row.getString("time_window"))
+                    .put("deniedOperations", row.getLong("operations"))
+                    .put("deniedAccounts", row.getLong("accounts"));
+        }, java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant()),
+                java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()));
+        metrics.set("observedDenials", denials);
+
+        UUID id = UUID.randomUUID();
+        db.update("""
+                INSERT INTO iqra.admin_report_snapshots
+                (id, kind, period_from, period_through, reporting_zone, format_version, generated_at, coverage, metrics)
+                VALUES (?, 'usage', ?, ?, 'UTC', 1, CURRENT_TIMESTAMP, ?::jsonb, ?::jsonb)
+                """, id, Date.valueOf(from), Date.valueOf(through), coverage.toString(), metrics.toString());
+        db.update("""
+                INSERT INTO iqra.audit_log(id, actor, action, target_type, target_id, reason, before, after)
+                VALUES (?, ?, 'report.refresh', 'admin_report', ?, 'Manual report refresh', '{}'::jsonb, ?::jsonb)
+                """, UUID.randomUUID(), request.getAttribute("iqra.admin.email"), id.toString(),
+                json.createObjectNode().put("from", from.toString()).put("through", through.toString()).toString());
+        return privateResponse(latest(from, through));
+    }
+
+    private Snapshot latest(LocalDate from, LocalDate through) {
+        return db.query("""
+                    SELECT id, generated_at, coverage, metrics FROM iqra.admin_report_snapshots
+                    WHERE kind = 'usage' AND period_from = ? AND period_through = ?
+                      AND reporting_zone = 'UTC' AND format_version = 1
+                    ORDER BY generated_at DESC, id DESC LIMIT 1
+                    """, (row, index) -> {
+                    try {
+                        return new Snapshot(row.getObject("id", UUID.class), from, through,
+                                row.getTimestamp("generated_at").toInstant(),
+                                json.readTree(row.getString("coverage")), json.readTree(row.getString("metrics")));
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                        throw new IllegalStateException("Invalid saved report");
+                    }
+                }, Date.valueOf(from), Date.valueOf(through)).stream().findFirst().orElse(null);
+    }
+
+    private static void validate(LocalDate from, LocalDate through) {
+        if (from.getYear() < 1 || through.isBefore(from) || !through.isBefore(LocalDate.now(ZoneOffset.UTC))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use complete UTC days");
+        }
+    }
+
+    private static void authorize(HttpServletRequest request, boolean write) {
+        Object role = request.getAttribute("iqra.admin.role");
+        if (!"owner".equals(role) && (write || !"support".equals(role))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+    }
+
+    private static ResponseEntity<Snapshot> privateResponse(Snapshot snapshot) {
+        return snapshot == null ? ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build()
+                : ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(snapshot);
+    }
+}

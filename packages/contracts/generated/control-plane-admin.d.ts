@@ -4,6 +4,96 @@
  */
 
 export interface paths {
+    "/admin/reports/usage": {
+        parameters: {
+            query: {
+                from: string;
+                through: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a saved report for complete UTC days */
+        get: operations["readSavedUsageReport"];
+        put?: never;
+        /** Explicit bounded owner refresh for at most 31 complete UTC days */
+        post: operations["refreshUsageReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/coupons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List authorized coupon campaign metadata */
+        get: operations["listCouponCampaigns"];
+        put?: never;
+        /** Create a flexible whole-month coupon */
+        post: operations["createCouponCampaign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/coupons/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Pause or resume future coupon claims */
+        put: operations["updateCouponPause"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read provider-neutral order records */
+        get: operations["listPaymentOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/orders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an order's recent attempts and financial effects */
+        get: operations["readPaymentOrder"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/readers": {
         parameters: {
             query?: never;
@@ -590,6 +680,483 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    readSavedUsageReport: {
+        parameters: {
+            query: {
+                from: string;
+                through: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved snapshot of observed records, with coverage and freshness */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: date */
+                        from: string;
+                        /** Format: date */
+                        through: string;
+                        /** Format: date-time */
+                        generatedAt: string;
+                        coverage: {
+                            /** @constant */
+                            status: "observed_only";
+                            /** @constant */
+                            timezone: "UTC";
+                            requestedDays: number;
+                            daysWithSamples: number;
+                            dailyReports: number;
+                        };
+                        metrics: {
+                            observedAccounts?: number;
+                            syncReadOperations?: number;
+                            syncWriteOperations?: number;
+                            syncCheckOperations?: number;
+                            bookUploadBytes?: number;
+                            bookDownloadBytes?: number;
+                            driveUnits?: number;
+                            observedDenials: {
+                                limitKey: string;
+                                window: string;
+                                deniedOperations: number;
+                                deniedAccounts: number;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description No snapshot */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires admin authorization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    refreshUsageReport: {
+        parameters: {
+            query: {
+                from: string;
+                through: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved snapshot of observed records, with coverage and freshness */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: date */
+                        from: string;
+                        /** Format: date */
+                        through: string;
+                        /** Format: date-time */
+                        generatedAt: string;
+                        coverage: {
+                            /** @constant */
+                            status: "observed_only";
+                            /** @constant */
+                            timezone: "UTC";
+                            requestedDays: number;
+                            daysWithSamples: number;
+                            dailyReports: number;
+                        };
+                        metrics: {
+                            observedAccounts?: number;
+                            syncReadOperations?: number;
+                            syncWriteOperations?: number;
+                            syncCheckOperations?: number;
+                            bookUploadBytes?: number;
+                            bookDownloadBytes?: number;
+                            driveUnits?: number;
+                            observedDenials: {
+                                limitKey: string;
+                                window: string;
+                                deniedOperations: number;
+                                deniedAccounts: number;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description No snapshot */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid date range */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires admin authorization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Another refresh is in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Refresh cooldown */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listCouponCampaigns: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                from?: string;
+                through?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Coupon campaign page without code digest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            label: string;
+                            durationMonths: number;
+                            /** Format: date-time */
+                            claimBefore: string;
+                            cap: number;
+                            redeemed: number;
+                            paused: boolean;
+                            revision: number;
+                        }[];
+                        /** Format: uuid */
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Owner permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createCouponCampaign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    code: string;
+                    label: string;
+                    /** @constant */
+                    planCode: "subscriber";
+                    durationMonths: number;
+                    /** Format: date-time */
+                    claimBefore: string;
+                    redemptionCap: number;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Campaign metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        label: string;
+                        durationMonths: number;
+                        /** Format: date-time */
+                        claimBefore: string;
+                        cap: number;
+                        redeemed: number;
+                        paused: boolean;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Code collision or stale revision */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Coupon signing capability unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateCouponPause: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    revision: number;
+                    paused: boolean;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Campaign metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        label: string;
+                        durationMonths: number;
+                        /** Format: date-time */
+                        claimBefore: string;
+                        cap: number;
+                        redeemed: number;
+                        paused: boolean;
+                        revision: number;
+                    };
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Owner permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Code collision or stale revision */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Coupon signing capability unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listPaymentOrders: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                from?: string;
+                through?: string;
+                accountId?: string;
+                orderId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Order page with monetary values in exact minor-unit strings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            accountId: string;
+                            planCode: string;
+                            /** @enum {string} */
+                            environment: "test" | "live";
+                            currency: string;
+                            amountMinor: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
+                        /** Format: uuid */
+                        nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Owner permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readPaymentOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Order details without sensitive provider verification material */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        order: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            accountId: string;
+                            planCode: string;
+                            /** @enum {string} */
+                            environment: "test" | "live";
+                            currency: string;
+                            amountMinor: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                        };
+                        attempts: {
+                            /** Format: uuid */
+                            id: string;
+                            provider: string;
+                            providerOrderRef: string | null;
+                            providerAttemptRef: string | null;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
+                        effects: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            attemptId: string;
+                            kind: string;
+                            amountMinor: string;
+                            /** Format: date-time */
+                            occurredAt: string;
+                        }[];
+                        truncated: boolean;
+                    };
+                };
+            };
+            /** @description Owner permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Order unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     searchReaders: {
         parameters: {
             query: {

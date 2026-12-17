@@ -6,6 +6,263 @@ info:
 security:
 - cloudflareAccess: []
 paths:
+  /admin/reports/usage:
+    parameters:
+      - in: query
+        name: from
+        required: true
+        schema: {type: string, format: date}
+      - in: query
+        name: through
+        required: true
+        schema: {type: string, format: date}
+    get:
+      operationId: readSavedUsageReport
+      summary: Read a saved report for complete UTC days
+      responses: &usageReportResponses
+        '200':
+          description: Saved snapshot of observed records, with coverage and freshness
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, from, through, generatedAt, coverage, metrics]
+                properties:
+                  id: {type: string, format: uuid}
+                  from: {type: string, format: date}
+                  through: {type: string, format: date}
+                  generatedAt: {type: string, format: date-time}
+                  coverage:
+                    type: object
+                    required: [status, timezone, requestedDays, daysWithSamples, dailyReports]
+                    properties:
+                      status: {const: observed_only}
+                      timezone: {const: UTC}
+                      requestedDays: {type: integer}
+                      daysWithSamples: {type: integer}
+                      dailyReports: {type: integer}
+                  metrics:
+                    type: object
+                    properties:
+                      observedAccounts: {type: integer}
+                      syncReadOperations: {type: number}
+                      syncWriteOperations: {type: number}
+                      syncCheckOperations: {type: number}
+                      bookUploadBytes: {type: number}
+                      bookDownloadBytes: {type: number}
+                      driveUnits: {type: number}
+                      observedDenials:
+                        type: array
+                        items:
+                          type: object
+                          required: [limitKey, window, deniedOperations, deniedAccounts]
+                          properties:
+                            limitKey: {type: string}
+                            window: {type: string}
+                            deniedOperations: {type: integer}
+                            deniedAccounts: {type: integer}
+                    required: [observedDenials]
+        '204':
+          description: No snapshot
+        '400':
+          description: Invalid date range
+        '403':
+          description: Requires admin authorization
+    post:
+      operationId: refreshUsageReport
+      summary: Explicit bounded owner refresh for at most 31 complete UTC days
+      responses:
+        <<: *usageReportResponses
+        '409':
+          description: Another refresh is in progress
+        '429':
+          description: Refresh cooldown
+  /admin/coupons:
+    get:
+      operationId: listCouponCampaigns
+      summary: List authorized coupon campaign metadata
+      parameters:
+        - &v3Cursor
+          in: query
+          name: cursor
+          schema: {type: string, format: uuid}
+        - &v3Limit
+          in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 49, default: 20}
+        - &v3From
+          in: query
+          name: from
+          schema: {type: string, format: date}
+        - &v3Through
+          in: query
+          name: through
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: Coupon campaign page without code digest
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: &couponCampaign
+                      type: object
+                      required: [id, label, durationMonths, claimBefore, cap, redeemed, paused, revision]
+                      properties:
+                        id: {type: string, format: uuid}
+                        label: {type: string}
+                        durationMonths: {type: integer, minimum: 1}
+                        claimBefore: {type: string, format: date-time}
+                        cap: {type: integer, minimum: 1}
+                        redeemed: {type: integer, minimum: 0}
+                        paused: {type: boolean}
+                        revision: {type: integer, minimum: 1}
+                  nextCursor: &v3Next
+                    type: [string, 'null']
+                    format: uuid
+        '403':
+          description: Owner permission required
+    post:
+      operationId: createCouponCampaign
+      summary: Create a flexible whole-month coupon
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, label, planCode, durationMonths, claimBefore, redemptionCap, reason]
+              properties:
+                code: {type: string, minLength: 3, maxLength: 64, writeOnly: true}
+                label: {type: string, maxLength: 100}
+                planCode: {const: subscriber}
+                durationMonths: {type: integer, minimum: 1, maximum: 2147483647}
+                claimBefore: {type: string, format: date-time}
+                redemptionCap: {type: integer, minimum: 1}
+                reason: {type: string, maxLength: 500}
+      responses: &couponResponse
+        '200':
+          description: Campaign metadata
+          content:
+            application/json:
+              schema: *couponCampaign
+        '400':
+          description: Invalid input
+        '403':
+          description: Owner permission required
+        '409':
+          description: Code collision or stale revision
+        '503':
+          description: Coupon signing capability unavailable
+  /admin/coupons/{id}/pause:
+    put:
+      operationId: updateCouponPause
+      summary: Pause or resume future coupon claims
+      parameters:
+        - &v3Id
+          in: path
+          name: id
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, paused, reason]
+              properties:
+                revision: {type: integer, minimum: 1}
+                paused: {type: boolean}
+                reason: {type: string, maxLength: 500}
+      responses: *couponResponse
+  /admin/orders:
+    get:
+      operationId: listPaymentOrders
+      summary: Read provider-neutral order records
+      parameters:
+        - *v3Cursor
+        - *v3Limit
+        - *v3From
+        - *v3Through
+        - in: query
+          name: accountId
+          schema: {type: string, format: uuid}
+        - in: query
+          name: orderId
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Order page with monetary values in exact minor-unit strings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: &v3Order
+                      type: object
+                      required: [id, accountId, planCode, environment, currency, amountMinor, createdAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        accountId: {type: string, format: uuid}
+                        planCode: {type: string}
+                        environment: {type: string, enum: [test, live]}
+                        currency: {type: string}
+                        amountMinor: {type: string, pattern: '^[0-9]+$'}
+                        createdAt: {type: string, format: date-time}
+                  nextCursor: *v3Next
+        '403':
+          description: Owner permission required
+  /admin/orders/{id}:
+    get:
+      operationId: readPaymentOrder
+      summary: Read an order's recent attempts and financial effects
+      parameters:
+        - *v3Id
+      responses:
+        '200':
+          description: Order details without sensitive provider verification material
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order, attempts, effects, truncated]
+                properties:
+                  order: *v3Order
+                  attempts:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, provider, providerOrderRef, providerAttemptRef, createdAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        provider: {type: string}
+                        providerOrderRef: {type: [string, 'null']}
+                        providerAttemptRef: {type: [string, 'null']}
+                        createdAt: {type: string, format: date-time}
+                  effects:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, attemptId, kind, amountMinor, occurredAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        attemptId: {type: string, format: uuid}
+                        kind: {type: string}
+                        amountMinor: {type: string, pattern: '^[0-9]+$'}
+                        occurredAt: {type: string, format: date-time}
+                  truncated: {type: boolean}
+        '403':
+          description: Owner permission required
+        '404':
+          description: Order unavailable
   /admin/readers:
     get:
       operationId: searchReaders
