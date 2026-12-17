@@ -157,6 +157,54 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+  /internal/readers/{rk}/entitlement:
+    put:
+      operationId: setReaderEntitlement
+      summary: Apply an authoritative versioned reader entitlement
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{22}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accountId, revision, plan, until]
+              properties:
+                accountId: {type: string, format: uuid}
+                revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+                plan: {type: string, enum: [free, subscriber]}
+                until:
+                  type: [integer, 'null']
+                  minimum: 1
+                  maximum: 253402300799999
+      responses:
+        '204':
+          description: Snapshot applied or exact revision already applied
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          description: Older or conflicting entitlement snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, revision]
+                properties:
+                  error: {const: conflict}
+                  revision: {type: integer}
   /internal/readers/{rk}/limits:
     put:
       operationId: setReaderLimits
