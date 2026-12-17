@@ -335,6 +335,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/tickets/{id}/customer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Read the customer linked to a support ticket and recent subscription records */
+        get: operations["getSupportTicketCustomer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/tickets/{id}/updates": {
         parameters: {
             query?: never;
@@ -1564,6 +1583,58 @@ export interface operations {
                         retryAt?: string;
                     };
                 };
+            };
+        };
+    };
+    getSupportTicketCustomer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Customer and up to twenty subscription records. No email or provider identifiers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        accountId: string;
+                        /** Format: date-time */
+                        joinedAt: string;
+                        planCode: string;
+                        state: string;
+                        subscriptions: {
+                            planCode: string;
+                            /** @enum {string} */
+                            source: "play" | "web" | "manual";
+                            status: string;
+                            /** Format: date-time */
+                            periodEnd: string | null;
+                        }[];
+                        hasMoreSubscriptions: boolean;
+                    };
+                };
+            };
+            /** @description Staff access is required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Ticket or linked account is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

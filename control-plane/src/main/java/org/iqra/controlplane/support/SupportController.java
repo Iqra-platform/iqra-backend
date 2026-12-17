@@ -148,6 +148,12 @@ class SupportController {
         return ok(staff.detail(id));
     }
 
+    @GetMapping("/admin/tickets/{id}/customer")
+    ResponseEntity<?> staffCustomer(HttpServletRequest request, @PathVariable UUID id) {
+        requireStaff(request);
+        return ok(staff.customer(id));
+    }
+
     @PostMapping(path = "/admin/tickets/{id}/updates", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<?> staffUpdate(HttpServletRequest request, @PathVariable UUID id) throws IOException {
         requireStaff(request);

@@ -3,11 +3,13 @@ package org.iqra.controlplane.support;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -33,6 +35,34 @@ class StaffSupport {
     public SupportTickets.Detail detail(UUID id) {
         lockAccount(id);
         return tickets.detailOf(tickets.ticket(null, id, false));
+    }
+
+    record Customer(UUID accountId, Instant joinedAt, String planCode, String state) {}
+    record Subscription(String planCode, String source, String status, Instant periodEnd) {}
+    record CustomerDetail(UUID accountId, Instant joinedAt, String planCode, String state,
+                          List<Subscription> subscriptions, boolean hasMoreSubscriptions) {}
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CustomerDetail customer(UUID ticket) {
+        Customer customer = db.query("""
+                SELECT account.id, account.created_at, account.plan_code, account.state
+                FROM iqra.support_tickets ticket
+                JOIN iqra.accounts account ON ticket.account_id = account.id
+                WHERE ticket.id = ? AND account.deleted_at IS NULL AND account.state <> 'deleting'
+                """, (row, index) -> new Customer(row.getObject("id", UUID.class),
+                row.getTimestamp("created_at").toInstant(), row.getString("plan_code"), row.getString("state")),
+                ticket).stream().findFirst().orElseThrow(() -> new SupportException(404, "not_found"));
+        var recent = db.query("""
+                SELECT plan_code, source, status, current_period_end
+                FROM iqra.subscriptions WHERE account_id = ?
+                ORDER BY created_at DESC, id DESC LIMIT 21
+                """, (row, index) -> {
+                    var end = row.getTimestamp("current_period_end");
+                    return new Subscription(row.getString("plan_code"), row.getString("source"),
+                            row.getString("status"), end == null ? null : end.toInstant());
+                }, customer.accountId());
+        return new CustomerDetail(customer.accountId(), customer.joinedAt(), customer.planCode(), customer.state(),
+                List.copyOf(recent.subList(0, Math.min(20, recent.size()))), recent.size() > 20);
     }
 
     record Update(UUID id, String status, long revision) {}
