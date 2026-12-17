@@ -1707,6 +1707,52 @@ paths:
                   - diagnostics
                   - messages
         default: *a10
+  /admin/tickets/{id}/customer:
+    parameters:
+      - *a11
+    get:
+      operationId: getSupportTicketCustomer
+      summary: Read the customer linked to a support ticket and recent subscription records
+      responses:
+        "200":
+          description: Customer and up to twenty subscription records. No email or provider identifiers.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [accountId, joinedAt, planCode, state, subscriptions, hasMoreSubscriptions]
+                properties:
+                  accountId: *a6
+                  joinedAt: *a4
+                  planCode:
+                    type: string
+                  state:
+                    type: string
+                  subscriptions:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [planCode, source, status, periodEnd]
+                      properties:
+                        planCode:
+                          type: string
+                        source:
+                          type: string
+                          enum: [play, web, manual]
+                        status:
+                          type: string
+                        periodEnd:
+                          type: [string, 'null']
+                          format: date-time
+                  hasMoreSubscriptions:
+                    type: boolean
+        "403":
+          description: Staff access is required
+        "404":
+          description: Ticket or linked account is unavailable
   /admin/tickets/{id}/updates:
     parameters:
       - *a11

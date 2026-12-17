@@ -1,6 +1,7 @@
 package org.iqra.controlplane;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -346,6 +347,22 @@ class ControlPlanePostgresHttpTest {
         var headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("Cf-Access-Jwt-Assertion", "support-fixture");
+        String customerPath = "/admin/tickets/" + ticketId + "/customer";
+        assertEquals(403, http.getForEntity(customerPath, JsonNode.class).getStatusCode().value());
+        db.update("""
+                INSERT INTO iqra.subscriptions(id, account_id, plan_code, source, status, external_ref)
+                VALUES (?, ?, 'subscriber', 'manual', 'active', ?)
+                """, UUID.randomUUID(), UUID.fromString(a), "private-fixture-ref");
+        db.update("""
+                INSERT INTO iqra.subscriptions(id, account_id, plan_code, source, status)
+                VALUES (?, ?, 'subscriber', 'web', 'unrelated')
+                """, UUID.randomUUID(), UUID.fromString(b));
+        var customer = body(http.exchange(customerPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(a, customer.path("accountId").asText());
+        assertEquals(1, customer.path("subscriptions").size());
+        assertEquals("manual", customer.path("subscriptions").get(0).path("source").asText());
+        assertFalse(customer.has("email"));
+        assertFalse(customer.path("subscriptions").get(0).has("externalRef"));
         headers.set("Idempotency-Key", "staff-fixture");
         var update = json.createObjectNode().put("revision", 1).put("status", "needs_details")
                 .put("body", "Can you send more details?");
@@ -383,6 +400,8 @@ class ControlPlanePostgresHttpTest {
                 .put("deletedAt", Instant.now().toEpochMilli()).put("wipeAppData", false);
         assertEquals(200, send(deleted).getStatusCode().value());
         assertEquals(0, scalar("SELECT count(*) FROM iqra.support_tickets WHERE account_id=?", UUID.fromString(a)));
+        assertEquals(404, http.exchange(customerPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)
+                .getStatusCode().value());
         assertEquals(0, scalar("SELECT count(*) FROM iqra.support_updates WHERE ticket_id=?", UUID.fromString(ticketId)));
         assertEquals(0, scalar("SELECT count(*) FROM iqra.support_receipts WHERE account_id=?", UUID.fromString(a)));
     }
