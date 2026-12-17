@@ -406,3 +406,15 @@ it('authenticates notification preference reads and revisioned writes', async ()
   expect((await f.preferences(accessToken, update)).status).toBe(204);
   expect(forwarded).toEqual([{ action: 'preferences', input: {} }, { action: 'set-preferences', input: update }]);
 });
+
+
+it('rejects a native reader credential when Dev Access verification is not configured', async () => {
+  const app = await fixture();
+  const reader = await session(await app.signIn());
+  const result = await app.me(reader.accessToken, {
+    Origin: '', 'Iqra-Native-Client': 'android', 'Iqra-Native-Authorization': 'Bearer ' + reader.accessToken,
+    'Cf-Access-Jwt-Assertion': 'unverified-access-assertion',
+  });
+  expect(result.status).toBe(403);
+  expect((await app.me(reader.accessToken)).status).toBe(200);
+});

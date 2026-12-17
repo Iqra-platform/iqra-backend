@@ -15,6 +15,7 @@ type Dependencies<Result extends SignInResult> = {
   grantKeyVersion: number;
   redirectUris: Readonly<Record<Request['platform'], readonly string[]>>;
   newAccountId: () => string;
+  androidServerCode?: boolean;
 };
 
 const encoder = new TextEncoder();
@@ -29,7 +30,8 @@ export class GoogleSignIn<Result extends SignInResult = SignInResult> {
       throw new LedgerFailure({ code: 'bad_request' });
     }
 
-    const exchange = await oauth.exchange(input.code, input.redirectUri);
+    const redirectUri = input.platform === 'android' && this.deps.androidServerCode ? '' : input.redirectUri;
+    const exchange = await oauth.exchange(input.code, redirectUri);
     const { subject, email, name, picture } = await oauth.verifyIdentity(exchange.idToken);
     const [rk, installHash, netHash] = await Promise.all([
       hmac(routingKey, subject).then(hash => hash.slice(0, 22)),

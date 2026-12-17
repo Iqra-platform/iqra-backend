@@ -34,6 +34,7 @@ type Dependencies = {
   jwt: AccessJwt;
   google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
   support?: ReturnType<typeof supportClient>;
+  verifyNativeAccess?: (assertion: string) => Promise<boolean>;
   webOrigins: ReadonlySet<string>;
   reading?: (identity: SessionIdentity, input: {
     kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
@@ -85,9 +86,19 @@ export class AuthHttp {
       const installId = validHeader(request.headers.get('Iqra-Install-Id'), 256);
       const appVersion = validHeader(request.headers.get('Iqra-App-Version'), 128);
       const data = { installId, appVersion, origin };
+      const native = request.headers.get('Iqra-Native-Client');
+      const nativeAuthorization = request.headers.get('Iqra-Native-Authorization');
+      if (native || nativeAuthorization) {
+        const assertion = request.headers.get('Cf-Access-Jwt-Assertion');
+        if (native !== 'android' || origin || !assertion || assertion.length > 8192
+          || !this.deps.verifyNativeAccess || !await this.deps.verifyNativeAccess(assertion)) throw forbidden();
+        if (path !== '/v1/auth/google' && path !== '/v1/auth/refresh' && path !== '/v1/auth/signout'
+          && path !== '/v1/me' && !supportMethods(path).length) throw forbidden();
+      }
+
       if (path === '/v1/auth/google') return await this.signIn(request, data, headers);
       if (path === '/v1/auth/refresh') return await this.refresh(request, data, headers);
-      const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') ?? '');
+      const match = /^Bearer ([^\s]+)$/i.exec((native ? nativeAuthorization : request.headers.get('Authorization')) ?? '');
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
       const route = supportAction(path, method);
