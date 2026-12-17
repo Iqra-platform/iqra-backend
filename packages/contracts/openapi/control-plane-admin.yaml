@@ -6,6 +6,110 @@ info:
 security:
 - cloudflareAccess: []
 paths:
+  /admin/customers:
+    get:
+      operationId: listAdminCustomers
+      summary: Page observed customer accounts
+      parameters:
+        - &customerAccount
+          in: query
+          name: accountId
+          schema: {type: string, format: uuid}
+        - &customerPlan
+          in: query
+          name: plan
+          schema: {type: string, pattern: '^[a-z0-9_]{1,40}$'}
+        - &customerState
+          in: query
+          name: state
+          schema: {type: string, enum: [active, throttled, suspended, blocked]}
+        - &customerFrom
+          in: query
+          name: from
+          description: Inclusive date in Africa/Cairo
+          schema: {type: string, format: date}
+        - &customerThrough
+          in: query
+          name: through
+          description: Inclusive date in Africa/Cairo
+          schema: {type: string, format: date}
+        - &customerCursor
+          in: query
+          name: cursor
+          schema: {type: string, format: uuid}
+        - &customerLimit
+          in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Observed accounts ordered by immutable ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: &customerRecord
+                      type: object
+                      required: [id, joinedAt, planCode, state, maskedEmail]
+                      properties:
+                        id: {type: string, format: uuid}
+                        joinedAt: {type: string, format: date-time}
+                        planCode: {type: string}
+                        state: {type: string}
+                        maskedEmail: {type: [string, 'null']}
+                  nextCursor: &customerNext
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Invalid filter
+        '403':
+          description: Requires owner or support role
+  /admin/customer-subscriptions:
+    get:
+      operationId: listAdminCustomerSubscriptions
+      summary: Page recorded subscriptions for observed accounts
+      parameters:
+        - *customerAccount
+        - *customerPlan
+        - *customerState
+        - *customerFrom
+        - *customerThrough
+        - *customerCursor
+        - *customerLimit
+        - in: query
+          name: source
+          schema: {type: string, enum: [play, web, manual]}
+      responses:
+        '200':
+          description: Stored subscription records ordered by immutable ID. No payment or provider identifiers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, account, planCode, source, status, startedAt, periodEnd]
+                      properties:
+                        id: {type: string, format: uuid}
+                        account: *customerRecord
+                        planCode: {type: string}
+                        source: {type: string, enum: [play, web, manual]}
+                        status: {type: string}
+                        startedAt: {type: string, format: date-time}
+                        periodEnd: {type: [string, 'null'], format: date-time}
+                  nextCursor: *customerNext
+        '400':
+          description: Invalid filter
+        '403':
+          description: Requires owner or support role
   /admin/readers:
     get:
       operationId: searchReaders
