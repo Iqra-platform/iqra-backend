@@ -35,7 +35,7 @@ type Crossings = Record<string, number>;
 type Mark = { pct: number; at: number; crossed?: Crossings; window?: { id: number; crossed: Crossings } };
 type Marks = Partial<Record<LimitKey, Mark>>;
 type DailyEvent = Extract<GatewayEvent, { kind: 'usage.daily' }>;
-type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | 'measurements' | 'activity' | UsageMetric>;
+type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | 'measurements' | 'activity' | 'syncActivity' | UsageMetric>;
 type MeasurementPolicy = { plan: Plan; thresholds: number[]; observations: { key: LimitKey; limitValue: number; window: Window }[] };
 
 export class BudgetLimitFailure extends LedgerFailure {
@@ -124,6 +124,11 @@ export class SqliteUsage {
     return { resId, estimate: { ...estimate } };
   }
 
+  recordReadingJournal(day: string, count: number) {
+    this.ensureDay(day);
+    this.sql.exec('INSERT INTO reading_sync_usage(day,journal_ops) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET journal_ops=MAX(journal_ops, excluded.journal_ops)', day, count);
+  }
+
   recordForeground(day: string, plan: Plan, country: string | null) {
     this.ensureDay(day);
     this.sql.exec('INSERT INTO foreground_activity(day, country, plan) VALUES (?,?,?) ON CONFLICT(day) DO NOTHING', day, country, plan);
@@ -171,6 +176,10 @@ export class SqliteUsage {
         delta.restoreBytes, installId, held.restore_start);
     }
     this.recordMeasurement(resId, held, after);
+    if (held.kind === 'reading.checkpoint') this.sql.exec(
+      'INSERT INTO reading_sync_usage(day,checkpoint_requests,checkpoint_units) VALUES (?,1,?) ON CONFLICT(day) DO UPDATE SET checkpoint_requests=checkpoint_requests+1, checkpoint_units=checkpoint_units+excluded.checkpoint_units',
+      held.day, billed.driveUnits);
+
     this.sql.exec('UPDATE usage_reservations SET settled = 1 WHERE id = ?', resId);
     return billed.driveUnits !== actual.driveUnits || billed.bytes !== actual.bytes;
   }
@@ -196,19 +205,28 @@ export class SqliteUsage {
       const { value } = this.sql.exec<{ value: number }>(
         'SELECT COALESCE(SUM(value), 0) AS value FROM usage_measurement_totals WHERE day BETWEEN ? AND ? AND limit_key = ? AND window_id = ?',
         from, held.day, key, windowId).one();
-      const previous = this.sql.exec<{ configured: string; reached: string }>(
-        'SELECT configured, reached FROM usage_measurement_samples WHERE day = ? AND limit_key = ? AND plan = ?', held.day, key, plan).toArray()[0];
-      const configured = new Set<number>(previous ? JSON.parse(previous.configured) : []);
-      const reached = new Set<number>(previous ? JSON.parse(previous.reached) : []);
-      for (const pct of thresholds) {
-        if (!Number.isInteger(pct) || pct < 1 || pct > 100) continue;
-        configured.add(pct);
-        if (BigInt(value) * 100n >= BigInt(limitValue) * BigInt(pct)) reached.add(pct);
-      }
-      this.sql.exec(
-        'INSERT INTO usage_measurement_samples (day, limit_key, plan, configured, reached) VALUES (?, ?, ?, ?, ?) ON CONFLICT(day, limit_key, plan) DO UPDATE SET configured=excluded.configured, reached=excluded.reached',
-        held.day, key, plan, JSON.stringify([...configured]), JSON.stringify([...reached]));
+      this.recordThresholdSample(held.day, key, plan, thresholds, value, limitValue);
     }
+  }
+
+  recordThresholdSample(day: string, key: LimitKey, plan: Plan, thresholds: readonly number[], value: number, limitValue: number) {
+    if (limitValue <= 0) return;
+    const previous = this.sql.exec<{ configured: string; reached: string }>(
+      'SELECT configured, reached FROM usage_measurement_samples WHERE day = ? AND limit_key = ? AND plan = ?', day, key, plan).toArray()[0];
+    const configured = new Set<number>(previous ? JSON.parse(previous.configured) : []);
+    const reached = new Set<number>(previous ? JSON.parse(previous.reached) : []);
+    for (const pct of thresholds) {
+      if (!Number.isInteger(pct) || pct < 1 || pct > 100) continue;
+      configured.add(pct);
+      if (BigInt(value) * 100n >= BigInt(limitValue) * BigInt(pct)) reached.add(pct);
+    }
+    const seen = JSON.stringify([...configured]);
+    const crossed = JSON.stringify([...reached]);
+    if (previous?.configured === seen && previous.reached === crossed) return;
+    this.ensureDay(day);
+    this.sql.exec(
+      'INSERT INTO usage_measurement_samples (day, limit_key, plan, configured, reached) VALUES (?, ?, ?, ?, ?) ON CONFLICT(day, limit_key, plan) DO UPDATE SET configured=excluded.configured, reached=excluded.reached',
+      day, key, plan, seen, crossed);
   }
 
   seed(days: readonly UsageSeed[], recoveredAt?: number) {
@@ -262,7 +280,9 @@ export class SqliteUsage {
     ).toArray().map(row => ({ limitKey: row.limit_key, plan: row.plan, configured: JSON.parse(row.configured) as number[], reached: JSON.parse(row.reached) as number[] }));
     const activity = this.sql.exec<{ country: string | null; plan: Plan }>(
       'SELECT country, plan FROM foreground_activity WHERE day=?', day).toArray()[0];
-    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'], ...(measurements.length ? { measurements } : {}), ...(activity ? { activity } : {}) };
+    const syncActivity = this.sql.exec<{ journalOps: number; checkpointRequests: number; checkpointUnits: number }>(
+      'SELECT journal_ops AS journalOps, checkpoint_requests AS checkpointRequests, checkpoint_units AS checkpointUnits FROM reading_sync_usage WHERE day=?', day).toArray()[0];
+    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'], ...(measurements.length ? { measurements } : {}), ...(activity ? { activity } : {}), ...(syncActivity ? { syncActivity } : {}) };
   }
 
   view(now: number, pending: ReadonlyMap<string, UsageDeltas>) {

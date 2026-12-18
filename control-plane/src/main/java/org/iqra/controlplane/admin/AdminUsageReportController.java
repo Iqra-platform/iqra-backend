@@ -74,7 +74,10 @@ class AdminUsageReportController {
         db.query("""
                 SELECT min(day) AS first_day, count(DISTINCT day) AS days, count(*) AS reports, count(DISTINCT account_id) AS accounts,
                        sum(sync_reads) AS reads, sum(sync_writes) AS writes, sum(sync_checks) AS checks,
-                       sum(up_bytes) AS upload, sum(down_bytes) AS download, sum(drive_units) AS drive
+                       sum(up_bytes) AS upload, sum(down_bytes) AS download, sum(drive_units) AS drive,
+                       sum((sync_activity->>'journalOps')::bigint) AS journal_ops,
+                       sum((sync_activity->>'checkpointRequests')::bigint) AS checkpoint_requests,
+                       sum((sync_activity->>'checkpointUnits')::bigint) AS checkpoint_units
                 FROM iqra.reader_usage_daily
                 WHERE day >= ? AND day <= ?
                 """, row -> {
@@ -92,6 +95,11 @@ class AdminUsageReportController {
                 metrics.set("bookUploadBytes", json.valueToTree(row.getBigDecimal("upload")));
                 metrics.set("bookDownloadBytes", json.valueToTree(row.getBigDecimal("download")));
                 metrics.set("driveUnits", json.valueToTree(row.getBigDecimal("drive")));
+                if (row.getBigDecimal("journal_ops") != null) {
+                    metrics.set("journalOps", json.valueToTree(row.getBigDecimal("journal_ops")));
+                    metrics.set("checkpointRequests", json.valueToTree(row.getBigDecimal("checkpoint_requests")));
+                    metrics.set("checkpointUnits", json.valueToTree(row.getBigDecimal("checkpoint_units")));
+                }
             }
         }, Date.valueOf(from), Date.valueOf(through));
 
@@ -108,6 +116,16 @@ class AdminUsageReportController {
                     .put("deniedAccounts", row.getLong("accounts"));
         }, java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant()),
                 java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()));
+        db.query("""
+                SELECT hits.key AS limit_key,sum(hits.value::bigint) AS operations,count(DISTINCT account_id) AS accounts
+                FROM iqra.reader_usage_daily CROSS JOIN LATERAL jsonb_each_text(limit_hits) AS hits
+                WHERE day BETWEEN ? AND ? AND hits.key IN ('readingSync.appendOpsPerMinute','readingSync.appendOpsPerDay')
+                  AND hits.value::bigint>0 GROUP BY hits.key
+                """, row -> {
+            String key = row.getString("limit_key");
+            denials.addObject().put("limitKey",key).put("window",key.endsWith("Minute") ? "minute" : "day")
+                    .put("deniedOperations",row.getLong("operations")).put("deniedAccounts",row.getLong("accounts"));
+        }, Date.valueOf(from), Date.valueOf(through));
         metrics.set("observedDenials", denials);
 
         var measurements = json.createArrayNode();

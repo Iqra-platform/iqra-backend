@@ -841,6 +841,7 @@ class ControlPlanePostgresHttpTest {
         second.set("measurements", first.path("measurements").deepCopy());
         first.putObject("activity").put("country","EG").put("plan","free");
         second.putObject("activity").put("country","US").put("plan","subscriber");
+        second.putObject("syncActivity").put("journalOps",5).put("checkpointRequests",1).put("checkpointUnits",50);
         var denied = event(503, "limit.hit", account, key).put("at", eventAt)
                 .put("limit", "books.up.bytesPerDay").put("window", "day")
                 .put("value", 70).put("limitValue", 100).put("op", "book.upload");
@@ -871,6 +872,8 @@ class ControlPlanePostgresHttpTest {
         assertEquals(1, thresholds.get(0).path("reachedAccounts").asInt());
         assertEquals(1, thresholds.get(1).path("observedAccounts").asInt());
         assertEquals(0, thresholds.get(1).path("reachedAccounts").asInt());
+        assertEquals(5, refreshed.path("metrics").path("journalOps").asInt());
+        assertEquals(1, refreshed.path("metrics").path("checkpointRequests").asInt());
         var activity = refreshed.path("metrics").path("activity");
         assertEquals(1, activity.path("dau").asInt());
         assertEquals(1, activity.path("mau").asInt());

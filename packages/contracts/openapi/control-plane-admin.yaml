@@ -307,6 +307,9 @@ paths:
                       bookUploadBytes: {type: number}
                       bookDownloadBytes: {type: number}
                       driveUnits: {type: number}
+                      journalOps: {type: number}
+                      checkpointRequests: {type: number}
+                      checkpointUnits: {type: number}
                       currentAccounts:
                         type: object
                         properties:

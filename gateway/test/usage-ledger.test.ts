@@ -359,6 +359,10 @@ it('records one consented foreground sample per reader UTC day', async () => {
     usage.recordForeground(day, 'subscriber', 'US');
     expect(usage.report(day).activity).toEqual({ country: 'EG', plan: 'free' });
     expect(usage.report(day).syncWrites).toBe(0);
+    usage.recordReadingJournal(day, 5);
+    const held = usage.reserve({kind: 'reading.checkpoint', estimate: {driveUnits: 50, bytes: 0}}, 'reading-checkpoint', Date.now(), () => 1000);
+    usage.commit(held.resId, 'reading-checkpoint', {driveUnits: 50, bytes: 0});
+    expect(usage.report(day).syncActivity).toEqual({journalOps: 5, checkpointRequests: 1, checkpointUnits: 50});
   }));
 });
 

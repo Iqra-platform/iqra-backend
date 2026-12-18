@@ -315,7 +315,7 @@ export interface components {
             };
             measurements?: {
                 /** @enum {string} */
-                limitKey: "drive.unitsPerDay" | "sync.writes.perDay" | "sync.writes.perMinute" | "books.down.bytesPerDay" | "books.down.bytesPer7Days" | "books.restore.bytesPer30Days" | "books.up.bytesPerDay" | "calendar.callsPerDay";
+                limitKey: "drive.unitsPerDay" | "sync.writes.perDay" | "sync.writes.perMinute" | "books.down.bytesPerDay" | "books.down.bytesPer7Days" | "books.restore.bytesPer30Days" | "books.up.bytesPerDay" | "calendar.callsPerDay" | "sync.checks.perMinute" | "readingSync.appendOpsPerMinute" | "readingSync.appendOpsPerDay";
                 /** @enum {string} */
                 plan: "free" | "subscriber";
                 configured: number[];
@@ -325,6 +325,11 @@ export interface components {
                 country: string | null;
                 /** @enum {string} */
                 plan: "free" | "subscriber";
+            };
+            syncActivity?: {
+                journalOps: number;
+                checkpointRequests: number;
+                checkpointUnits: number;
             };
         };
         /** governor.daily */

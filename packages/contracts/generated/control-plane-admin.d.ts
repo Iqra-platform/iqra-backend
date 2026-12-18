@@ -1279,6 +1279,9 @@ export interface operations {
                             bookUploadBytes?: number;
                             bookDownloadBytes?: number;
                             driveUnits?: number;
+                            journalOps?: number;
+                            checkpointRequests?: number;
+                            checkpointUnits?: number;
                             currentAccounts?: {
                                 total?: number;
                                 subscribers?: number;
@@ -1391,6 +1394,9 @@ export interface operations {
                             bookUploadBytes?: number;
                             bookDownloadBytes?: number;
                             driveUnits?: number;
+                            journalOps?: number;
+                            checkpointRequests?: number;
+                            checkpointUnits?: number;
                             currentAccounts?: {
                                 total?: number;
                                 subscribers?: number;

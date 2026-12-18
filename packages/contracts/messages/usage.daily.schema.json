@@ -141,7 +141,7 @@
     },
     "measurements": {
       "type": "array",
-      "maxItems": 16,
+      "maxItems": 22,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -162,7 +162,10 @@
               "books.down.bytesPer7Days",
               "books.restore.bytesPer30Days",
               "books.up.bytesPerDay",
-              "calendar.callsPerDay"
+              "calendar.callsPerDay",
+              "sync.checks.perMinute",
+              "readingSync.appendOpsPerMinute",
+              "readingSync.appendOpsPerDay"
             ]
           },
           "plan": {
@@ -216,6 +219,32 @@
             "free",
             "subscriber"
           ]
+        }
+      }
+    },
+    "syncActivity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "journalOps",
+        "checkpointRequests",
+        "checkpointUnits"
+      ],
+      "properties": {
+        "journalOps": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "checkpointRequests": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "checkpointUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     }
