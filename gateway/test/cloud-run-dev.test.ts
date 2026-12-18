@@ -1,5 +1,6 @@
 import { base64url, exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from 'jose';
 import { beforeAll, expect, it, vi } from 'vitest';
+import { devEventSink } from '../src/adapters/google/dev-event-sink';
 import { devCloudRun, type CloudRunEnv } from '../src/adapters/google/cloud-run';
 import { forwardDevFixtureEvents } from '../src/adapters/cloudflare/queue/consumer';
 import type { GatewayEvent } from '../src/core/types';
@@ -152,4 +153,24 @@ it('projects the authenticated reader once before allowing private support calls
   ]);
   expect((await support('inbox', { ...reader, sub: '910b32af-0368-4c85-9d18-d04843789575' }, {})).status).toBe(200);
   expect(register).toHaveBeenCalledTimes(2);
+});
+
+it('delivers durable Dev reports and coupons using the existing signed WIF transport', async () => {
+  const network = stub();
+  const env = { ...settings, CP_HMAC_KEY_v1: secret };
+  expect(devEventSink(env, network, () => start)).toBeUndefined();
+  const sink = devEventSink({ ...env, DEV_EVENT_INGEST_ENABLED: 'true' }, network, () => start)!;
+  const event: GatewayEvent = {
+    kind: 'account.created', id: '01J00000000000000000000001', v: 1, at: start,
+    accountId: fixture, rk: reader.rk, createdAt: start, email: 'fixture@example.test',
+    plan: 'free', installHash: 'fixture', netHash: null,
+  };
+  await sink.sendBatch([event]);
+  expect(network).toHaveBeenCalledTimes(3);
+  const [url, request] = network.mock.calls[2];
+  expect(new URL(String(url)).pathname).toBe('/internal/ingest');
+  expect(JSON.parse(new TextDecoder().decode(request?.body as Uint8Array))).toEqual({messages:[event]});
+  const support = supportClient({ ...supportEnv(), COUPONS_ENABLED: 'true' }, () => start, network)!;
+  expect((await support('redeem-coupon', reader, { code: 'SYNTHETIC' })).status).toBe(200);
+  expect(new URL(String(network.mock.calls.at(-1)![0])).pathname).toBe('/internal/support/redeem-coupon');
 });
