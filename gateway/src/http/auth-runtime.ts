@@ -12,6 +12,7 @@ import { LedgerFailure } from '../core/types';
 export type AuthEnv = SupportEnv & {
   READER_LEDGER?: DurableObjectNamespace<ReaderLedger>;
   AUTH_ENABLED?: string;
+  ACTIVITY_ENABLED?: string;
   AUTH_GOOGLE_DIAGNOSTICS?: string;
   AUTH_WEB_ORIGINS?: string;
   AUTH_ANDROID_REDIRECT_URIS?: string;
@@ -68,7 +69,7 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     env.AUTH_JWT_ISSUER === 'https://iqra-gateway-dev.ibrahim0diab.workers.dev'
     ? androidAccessVerifier(env.DEV_ANDROID_ACCESS_AUD) : undefined;
   const reader = env.READING_SYNC_POC_READER_KEY;
-  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, webOrigins: new Set(web), support: supportClient(env, Date.now, fetch, async (identity) => {
+  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), support: supportClient(env, Date.now, fetch, async (identity) => {
       const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;

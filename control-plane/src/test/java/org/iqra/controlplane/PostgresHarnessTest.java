@@ -53,7 +53,7 @@ class PostgresHarnessTest {
         try (var connection = connect(OWNER)) {
             int before = integer(connection, "SELECT count(*) FROM iqra_migrations.databasechangelog");
             assertTrue(before >= 5);
-            assertEquals(29, integer(connection, """
+            assertEquals(41, integer(connection, """
                     SELECT count(*) FROM pg_tables
                     WHERE schemaname = 'iqra'
                         AND tablename !~ '^reader_usage_daily_[0-9]{4}_[0-9]{2}$'

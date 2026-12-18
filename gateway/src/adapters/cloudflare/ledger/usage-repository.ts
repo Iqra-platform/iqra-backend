@@ -1,5 +1,5 @@
 import type { LimitKey } from '@iqra/contracts/limits';
-import { LedgerFailure, type Actual, type CostedOp, type GatewayEvent, type Reservation } from '../../../core/types';
+import { LedgerFailure, type Actual, type CostedOp, type GatewayEvent, type Plan, type Reservation } from '../../../core/types';
 import { crossedThresholds, type BudgetObservation, type Window } from '../../../core/protection';
 import {
   dayMs, minuteMs, utcDay, utcMonth, usageDelta,
@@ -35,7 +35,8 @@ type Crossings = Record<string, number>;
 type Mark = { pct: number; at: number; crossed?: Crossings; window?: { id: number; crossed: Crossings } };
 type Marks = Partial<Record<LimitKey, Mark>>;
 type DailyEvent = Extract<GatewayEvent, { kind: 'usage.daily' }>;
-type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | UsageMetric>;
+type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | 'measurements' | 'activity' | 'syncActivity' | UsageMetric>;
+type MeasurementPolicy = { plan: Plan; thresholds: number[]; observations: { key: LimitKey; limitValue: number; window: Window }[] };
 
 export class BudgetLimitFailure extends LedgerFailure {
   constructor(readonly observation: BudgetObservation, now: number) {
@@ -50,7 +51,7 @@ export class BudgetLimitFailure extends LedgerFailure {
 export class SqliteUsage {
   constructor(private readonly sql: SqlStorage) {}
 
-  reserve(op: CostedOp, installId: string, now: number, limit: LimitValue, thresholds: readonly number[] = []): Reservation {
+  reserve(op: CostedOp, installId: string, now: number, limit: LimitValue, thresholds: readonly number[] = [], plan?: Plan, measurementLimit: LimitValue = limit): Reservation {
     const date = utcDay(now);
     const minute = Math.floor(now / minuteMs);
     const nextDay = Date.parse(date) + dayMs;
@@ -116,7 +117,21 @@ export class SqliteUsage {
       INSERT INTO usage_reservations (id, day, minute, install_id, kind, est_units, est_bytes, restore_start)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `, resId, date, minute, installId, op.kind, estimate.driveUnits, estimate.bytes, restore?.window_start ?? null);
+    if (plan && observations.length) {
+      const policy: MeasurementPolicy = { plan, thresholds: [...thresholds], observations: observations.map(({ key, window }) => ({ key, limitValue: measurementLimit(key), window })) };
+      this.sql.exec('INSERT INTO usage_measurement_reservations (id, policy) VALUES (?, ?)', resId, JSON.stringify(policy));
+    }
     return { resId, estimate: { ...estimate } };
+  }
+
+  recordReadingJournal(day: string, count: number) {
+    this.ensureDay(day);
+    this.sql.exec('INSERT INTO reading_sync_usage(day,journal_ops) VALUES (?,?) ON CONFLICT(day) DO UPDATE SET journal_ops=MAX(journal_ops, excluded.journal_ops)', day, count);
+  }
+
+  recordForeground(day: string, plan: Plan, country: string | null) {
+    this.ensureDay(day);
+    this.sql.exec('INSERT INTO foreground_activity(day, country, plan) VALUES (?,?,?) ON CONFLICT(day) DO NOTHING', day, country, plan);
   }
 
   recordHit(day: string, key: LimitKey) {
@@ -160,8 +175,58 @@ export class SqliteUsage {
       this.sql.exec('UPDATE restore_grants SET bytes_used = MAX(0, bytes_used + ?) WHERE install_id = ? AND window_start = ?',
         delta.restoreBytes, installId, held.restore_start);
     }
+    this.recordMeasurement(resId, held, after);
+    if (held.kind === 'reading.checkpoint') this.sql.exec(
+      'INSERT INTO reading_sync_usage(day,checkpoint_requests,checkpoint_units) VALUES (?,1,?) ON CONFLICT(day) DO UPDATE SET checkpoint_requests=checkpoint_requests+1, checkpoint_units=checkpoint_units+excluded.checkpoint_units',
+      held.day, billed.driveUnits);
+
     this.sql.exec('UPDATE usage_reservations SET settled = 1 WHERE id = ?', resId);
     return billed.driveUnits !== actual.driveUnits || billed.bytes !== actual.bytes;
+  }
+
+  private recordMeasurement(id: string, held: Held, actual: UsageDeltas) {
+    const row = this.sql.exec<{ policy: string }>('SELECT policy FROM usage_measurement_reservations WHERE id = ?', id).toArray()[0];
+    if (!row) return;
+    const { plan, thresholds, observations } = JSON.parse(row.policy) as MeasurementPolicy;
+    const metrics: Partial<Record<LimitKey, UsageMetric>> = {
+      'drive.unitsPerDay': 'driveUnits', 'sync.writes.perDay': 'syncWrites',
+      'sync.writes.perMinute': 'syncWrites', 'books.down.bytesPerDay': 'downBytes',
+      'books.down.bytesPer7Days': 'downBytes', 'books.restore.bytesPer30Days': 'restoreBytes',
+      'books.up.bytesPerDay': 'upBytes', 'calendar.callsPerDay': 'calendarCalls',
+    };
+    for (const { key, limitValue, window } of observations) {
+      const metric = metrics[key];
+      if (!metric || limitValue <= 0) continue;
+      const windowId = window === 'minute' ? String(held.minute) : window === '30d' ? held.install_id + ':' + held.restore_start : '';
+      this.sql.exec(
+        'INSERT INTO usage_measurement_totals (day, limit_key, window_id, value) VALUES (?, ?, ?, ?) ON CONFLICT(day, limit_key, window_id) DO UPDATE SET value = value + excluded.value',
+        held.day, key, windowId, actual[metric] ?? 0);
+      const from = window === '7d' ? utcDay(Date.parse(held.day) - 6 * dayMs) : window === '30d' ? utcDay(held.restore_start!) : held.day;
+      const { value } = this.sql.exec<{ value: number }>(
+        'SELECT COALESCE(SUM(value), 0) AS value FROM usage_measurement_totals WHERE day BETWEEN ? AND ? AND limit_key = ? AND window_id = ?',
+        from, held.day, key, windowId).one();
+      this.recordThresholdSample(held.day, key, plan, thresholds, value, limitValue);
+    }
+  }
+
+  recordThresholdSample(day: string, key: LimitKey, plan: Plan, thresholds: readonly number[], value: number, limitValue: number) {
+    if (limitValue <= 0) return;
+    const previous = this.sql.exec<{ configured: string; reached: string }>(
+      'SELECT configured, reached FROM usage_measurement_samples WHERE day = ? AND limit_key = ? AND plan = ?', day, key, plan).toArray()[0];
+    const configured = new Set<number>(previous ? JSON.parse(previous.configured) : []);
+    const reached = new Set<number>(previous ? JSON.parse(previous.reached) : []);
+    for (const pct of thresholds) {
+      if (!Number.isInteger(pct) || pct < 1 || pct > 100) continue;
+      configured.add(pct);
+      if (BigInt(value) * 100n >= BigInt(limitValue) * BigInt(pct)) reached.add(pct);
+    }
+    const seen = JSON.stringify([...configured]);
+    const crossed = JSON.stringify([...reached]);
+    if (previous?.configured === seen && previous.reached === crossed) return;
+    this.ensureDay(day);
+    this.sql.exec(
+      'INSERT INTO usage_measurement_samples (day, limit_key, plan, configured, reached) VALUES (?, ?, ?, ?, ?) ON CONFLICT(day, limit_key, plan) DO UPDATE SET configured=excluded.configured, reached=excluded.reached',
+      day, key, plan, seen, crossed);
   }
 
   seed(days: readonly UsageSeed[], recoveredAt?: number) {
@@ -210,7 +275,14 @@ export class SqliteUsage {
     >(`SELECT day, marks, limit_hits, ${selectUsage} FROM usage_day WHERE day = ?`, day).one();
     const summary = Object.entries(JSON.parse(marks) as Record<string, Mark>)
       .map(([key, { pct, at }]) => [key, { pct, at }]);
-    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'] };
+    const measurements = this.sql.exec<{ limit_key: NonNullable<DailyEvent['measurements']>[number]['limitKey']; plan: Plan; configured: string; reached: string }>(
+      'SELECT limit_key, plan, configured, reached FROM usage_measurement_samples WHERE day = ? ORDER BY limit_key, plan', day
+    ).toArray().map(row => ({ limitKey: row.limit_key, plan: row.plan, configured: JSON.parse(row.configured) as number[], reached: JSON.parse(row.reached) as number[] }));
+    const activity = this.sql.exec<{ country: string | null; plan: Plan }>(
+      'SELECT country, plan FROM foreground_activity WHERE day=?', day).toArray()[0];
+    const syncActivity = this.sql.exec<{ journalOps: number; checkpointRequests: number; checkpointUnits: number }>(
+      'SELECT journal_ops AS journalOps, checkpoint_requests AS checkpointRequests, checkpoint_units AS checkpointUnits FROM reading_sync_usage WHERE day=?', day).toArray()[0];
+    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'], ...(measurements.length ? { measurements } : {}), ...(activity ? { activity } : {}), ...(syncActivity ? { syncActivity } : {}) };
   }
 
   view(now: number, pending: ReadonlyMap<string, UsageDeltas>) {

@@ -130,6 +130,36 @@ export function migrate(storage: DurableObjectStorage) {
           settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1))
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS usage_reservations_by_day ON usage_reservations(day);
+        CREATE TABLE IF NOT EXISTS reading_sync_usage (
+          day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
+          journal_ops INTEGER NOT NULL DEFAULT 0,
+          checkpoint_requests INTEGER NOT NULL DEFAULT 0,
+          checkpoint_units INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS foreground_activity (
+          day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
+          country TEXT,
+          plan TEXT NOT NULL CHECK (plan IN ('free','subscriber'))
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS usage_measurement_reservations (
+          id TEXT PRIMARY KEY REFERENCES usage_reservations(id) ON DELETE CASCADE,
+          policy TEXT NOT NULL
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS usage_measurement_totals (
+          day TEXT NOT NULL REFERENCES usage_day(day) ON DELETE CASCADE,
+          limit_key TEXT NOT NULL,
+          window_id TEXT NOT NULL,
+          value INTEGER NOT NULL,
+          PRIMARY KEY(day, limit_key, window_id)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS usage_measurement_samples (
+          day TEXT NOT NULL REFERENCES usage_day(day) ON DELETE CASCADE,
+          limit_key TEXT NOT NULL,
+          plan TEXT NOT NULL,
+          configured TEXT NOT NULL,
+          reached TEXT NOT NULL,
+          PRIMARY KEY(day, limit_key, plan)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS usage_seed_floors (
           day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
           counters TEXT NOT NULL
@@ -157,6 +187,17 @@ export function migrate(storage: DurableObjectStorage) {
         CREATE TABLE IF NOT EXISTS blocked_grant_revocation (
           id INTEGER PRIMARY KEY CHECK (id = 1), attempts INTEGER NOT NULL, next_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS entitlement_snapshot (
+          account_id TEXT PRIMARY KEY,
+          revision INTEGER NOT NULL CHECK (revision > 0),
+          plan TEXT NOT NULL CHECK (plan IN ('free','subscriber')),
+          plan_until INTEGER
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS admin_access_snapshot (
+          account_id TEXT PRIMARY KEY,
+          revision INTEGER NOT NULL CHECK (revision > 0),
+          blocked INTEGER NOT NULL CHECK (blocked IN (0,1))
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS admin_deliveries (
           id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
         ) WITHOUT ROWID;

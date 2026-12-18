@@ -25,7 +25,7 @@ beforeAll(async () => {
   spki = await exportSPKI(iqra.publicKey);
 });
 
-async function fixture(diagnostics = false, support?: Pick<Fetcher, 'fetch'>) {
+async function fixture(diagnostics = false, support?: Pick<Fetcher, 'fetch'>, coupons = false) {
   const key = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const prefix = crypto.randomUUID();
   const google = vi.fn<typeof fetch>(async (resource, init) => {
@@ -44,7 +44,7 @@ async function fixture(diagnostics = false, support?: Pick<Fetcher, 'fetch'>) {
     });
   });
   const handler = await buildAuth({
-    READER_LEDGER: env.READER_LEDGER, SUPPORT_ENABLED: 'true', SUPPORT_CONTROL_PLANE: support, SUPPORT_HMAC_KEY_v1: key, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
+    READER_LEDGER: env.READER_LEDGER, SUPPORT_ENABLED: 'true', COUPONS_ENABLED: coupons ? 'true' : undefined, SUPPORT_CONTROL_PLANE: support, SUPPORT_HMAC_KEY_v1: key, AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin,
     AUTH_GOOGLE_DIAGNOSTICS: diagnostics ? 'true' : undefined,
     AUTH_JWT_ISSUER: gateway, AUTH_JWT_AUDIENCE: 'iqra-dev-test', GOOGLE_CLIENT_ID: clientId,
     GOOGLE_CLIENT_SECRET: 'synthetic-secret', ROUTING_SECRET: key, TOKEN_KEY_v1: key,
@@ -67,6 +67,11 @@ async function fixture(diagnostics = false, support?: Pick<Fetcher, 'fetch'>) {
         method: body ? 'PUT' : 'GET',
         headers: { ...headers, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...custom },
         body: body ? JSON.stringify(body) : undefined,
+      })),
+    coupon: (token: string, value: unknown, custom: Record<string, string> = {}) =>
+      handler.fetch(new Request(gateway + '/v1/me/coupons/redeem', {
+        method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', ...custom },
+        body: JSON.stringify(value),
       })),
     ticket: (token: string, value: unknown, custom: Record<string, string> = {}) =>
       handler.fetch(new Request(gateway + '/v1/me/tickets', {
@@ -417,4 +422,26 @@ it('rejects a native reader credential when Dev Access verification is not confi
   });
   expect(result.status).toBe(403);
   expect((await app.me(reader.accessToken)).status).toBe(200);
+});
+
+it('redeems a coupon only through the enabled authenticated reader route', async () => {
+  const seen: Request[] = [];
+  const invoker = { fetch: (url: URL, init: RequestInit) => {
+    seen.push(new Request(url, init));
+    return Promise.resolve(Response.json({ grantId: 'fixture-grant', status: 'pending', expiresAt: '2030-01-01T00:00:00Z' }));
+  } } as Pick<Fetcher, 'fetch'>;
+  const disabled = await fixture(false, invoker, false);
+  const blocked = await session(await disabled.signIn());
+  expect((await disabled.coupon(blocked.accessToken, { code: 'TEST-5' })).status).toBe(404);
+  expect(seen).toHaveLength(0);
+  const f = await fixture(false, invoker, true);
+  const { accessToken } = await session(await f.signIn());
+  expect((await f.coupon('bad', { code: 'TEST-5' })).status).toBe(401);
+  expect((await f.coupon(accessToken, { code: 'TEST-5' }, { 'X-Iqra-Csrf': '0' })).status).toBe(403);
+  expect((await f.coupon(accessToken, { code: 'TEST-5', accountId: 'different' })).status).toBe(400);
+  expect((await f.coupon(accessToken, { code: 'TEST-5' })).status).toBe(200);
+  expect(new URL(seen[0].url).pathname).toBe('/internal/support/redeem-coupon');
+  expect(await seen[0].json()).toEqual({ accountId: decodeJwt(accessToken).sub, rk: await f.readerKey(), input: { code: 'TEST-5' } });
+  const stub = env.READER_LEDGER.getByName(await f.readerKey());
+  expect(await runInDurableObject(stub, (_, state) => state.storage.kv.get('coupon-attempt-window'))).toMatchObject({ count: 2 });
 });

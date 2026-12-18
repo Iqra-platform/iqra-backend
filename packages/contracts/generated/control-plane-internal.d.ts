@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/support/redeem-coupon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Redeem and request delivery for a trusted Gateway reader identity */
+        post: operations["redeemAuthenticatedCoupon"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/support/create": {
         parameters: {
             query?: never;
@@ -296,6 +313,24 @@ export interface components {
             limitHits: {
                 [key: string]: number;
             };
+            measurements?: {
+                /** @enum {string} */
+                limitKey: "drive.unitsPerDay" | "sync.writes.perDay" | "sync.writes.perMinute" | "books.down.bytesPerDay" | "books.down.bytesPer7Days" | "books.restore.bytesPer30Days" | "books.up.bytesPerDay" | "calendar.callsPerDay" | "sync.checks.perMinute" | "readingSync.appendOpsPerMinute" | "readingSync.appendOpsPerDay";
+                /** @enum {string} */
+                plan: "free" | "subscriber";
+                configured: number[];
+                reached: number[];
+            }[];
+            activity?: {
+                country: string | null;
+                /** @enum {string} */
+                plan: "free" | "subscriber";
+            };
+            syncActivity?: {
+                journalOps: number;
+                checkpointRequests: number;
+                checkpointUnits: number;
+            };
         };
         /** governor.daily */
         "governor.daily.schema": {
@@ -400,6 +435,79 @@ export interface operations {
             };
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+        };
+    };
+    redeemAuthenticatedCoupon: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    rk: string;
+                    input: {
+                        code: string;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Durable claim with entitlement delivery state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        grantId: string;
+                        /** Format: date-time */
+                        expiresAt: string;
+                        /** @enum {string} */
+                        status: "applied" | "pending" | "expired";
+                    };
+                };
+            };
+            /** @description Invalid input */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Signed internal request required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Coupon unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     createReaderTicket: {

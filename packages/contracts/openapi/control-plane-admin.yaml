@@ -6,6 +6,602 @@ info:
 security:
 - cloudflareAccess: []
 paths:
+  /admin/customers:
+    get:
+      operationId: listAdminCustomers
+      summary: Page observed customer accounts
+      parameters:
+        - &customerAccount
+          in: query
+          name: accountId
+          schema: {type: string, format: uuid}
+        - &customerPlan
+          in: query
+          name: plan
+          schema: {type: string, pattern: '^[a-z0-9_]{1,40}$'}
+        - &customerState
+          in: query
+          name: state
+          schema: {type: string, enum: [active, throttled, suspended, blocked]}
+        - &customerFrom
+          in: query
+          name: from
+          description: Inclusive date in Africa/Cairo
+          schema: {type: string, format: date}
+        - &customerThrough
+          in: query
+          name: through
+          description: Inclusive date in Africa/Cairo
+          schema: {type: string, format: date}
+        - &customerCursor
+          in: query
+          name: cursor
+          schema: {type: string, format: uuid}
+        - &customerLimit
+          in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Observed accounts ordered by immutable ID
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: &customerRecord
+                      type: object
+                      required: [id, joinedAt, planCode, state, maskedEmail]
+                      properties:
+                        id: {type: string, format: uuid}
+                        joinedAt: {type: string, format: date-time}
+                        planCode: {type: string}
+                        state: {type: string}
+                        maskedEmail: {type: [string, 'null']}
+                        accessSource: {type: string, enum: [free, coupon, unknown]}
+                        accessExpiresAt: {type: [string, 'null'], format: date-time}
+                        country: {type: [string, 'null']}
+                        countryObservedOn: {type: [string, 'null'], format: date}
+                  nextCursor: &customerNext
+                    type: [string, 'null']
+                    format: uuid
+        '400':
+          description: Invalid filter
+        '403':
+          description: Requires owner or support role
+  /admin/customers/search:
+    post:
+      operationId: searchCustomerEmail
+      summary: Find observed accounts by exact email (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+      responses:
+        '200':
+          description: Matching masked accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, maskedEmail]
+                  properties:
+                    id: {type: string, format: uuid}
+                    maskedEmail: {type: [string, 'null']}
+        '400':
+          description: Invalid email
+        '403':
+          description: Requires owner
+  /admin/customers/{id}/email:
+    post:
+      operationId: revealCustomerEmail
+      summary: Reveal an account email with an audited reason
+      parameters:
+      - &privateCustomerId
+        in: path
+        name: id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, enum: [support, billing, identity-review]}
+      responses:
+        '200':
+          description: Private account email
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email]
+                properties:
+                  email: {type: [string, 'null']}
+        '400':
+          description: Invalid reason
+        '403':
+          description: Requires owner
+        '404':
+          description: Account unavailable
+  /admin/customers/{id}/usage:
+    get:
+      operationId: readAccountUsage
+      summary: Retrieve live metered account usage on demand
+      parameters:
+      - *privateCustomerId
+      responses:
+        '200':
+          description: UTC usage counters including reservations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accountId, asOf, today, week, month]
+                properties:
+                  accountId: {type: string, format: uuid}
+                  asOf: {type: integer}
+                  today: &privateUsageWindow
+                    type: object
+                    additionalProperties: {type: integer, minimum: 0}
+                  week: *privateUsageWindow
+                  month: *privateUsageWindow
+        '403':
+          description: Requires owner or support
+        '404':
+          description: Account unavailable
+        '503':
+          description: Gateway unavailable
+  /admin/customers/{id}/access:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: readAdminAccountAccess
+      summary: Read the owner's manual access restriction and delivery status
+      responses:
+        '200': &accessResult
+          description: Current access restriction
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, operationId, blocked, confirmed]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  operationId: {type: [string, 'null'], format: uuid}
+                  blocked: {type: boolean}
+                  confirmed: {type: boolean}
+        '202': *accessResult
+        '403':
+          description: Requires owner
+        '404':
+          description: Account unavailable
+    put:
+      operationId: changeAdminAccountAccess
+      summary: Request or retry an audited access restriction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operationId, expectedRevision, blocked, reason]
+              properties:
+                operationId: {type: string, format: uuid}
+                expectedRevision: {type: integer, minimum: 0}
+                blocked: {type: boolean}
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': *accessResult
+        '202': *accessResult
+        '400':
+          description: Invalid input
+        '403':
+          description: Requires owner
+        '404':
+          description: Account unavailable
+        '409':
+          description: Earlier command pending or revision changed
+  /admin/customer-subscriptions:
+    get:
+      operationId: listAdminCustomerSubscriptions
+      summary: Page recorded subscriptions for observed accounts
+      parameters:
+        - *customerAccount
+        - *customerPlan
+        - *customerState
+        - *customerFrom
+        - *customerThrough
+        - *customerCursor
+        - *customerLimit
+        - in: query
+          name: source
+          schema: {type: string, enum: [play, web, manual]}
+      responses:
+        '200':
+          description: Stored subscription records ordered by immutable ID. No payment or provider identifiers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, account, planCode, source, status, startedAt, periodEnd]
+                      properties:
+                        id: {type: string, format: uuid}
+                        account: *customerRecord
+                        planCode: {type: string}
+                        source: {type: string, enum: [play, web, manual]}
+                        status: {type: string}
+                        startedAt: {type: string, format: date-time}
+                        periodEnd: {type: [string, 'null'], format: date-time}
+                  nextCursor: *customerNext
+        '400':
+          description: Invalid filter
+        '403':
+          description: Requires owner or support role
+  /admin/reports/usage:
+    parameters:
+      - in: query
+        name: from
+        required: true
+        schema: {type: string, format: date}
+      - in: query
+        name: through
+        required: true
+        schema: {type: string, format: date}
+    get:
+      operationId: readSavedUsageReport
+      summary: Read a saved report for complete UTC days
+      responses: &usageReportResponses
+        '200':
+          description: Saved snapshot of observed records, with coverage and freshness
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, from, through, generatedAt, coverage, metrics]
+                properties:
+                  id: {type: string, format: uuid}
+                  from: {type: string, format: date}
+                  through: {type: string, format: date}
+                  generatedAt: {type: string, format: date-time}
+                  coverage:
+                    type: object
+                    required: [status, timezone, requestedDays, daysWithSamples, dailyReports]
+                    properties:
+                      status: {const: observed_only}
+                      timezone: {const: UTC}
+                      requestedDays: {type: integer}
+                      allTime: {type: boolean}
+                      firstObservedDay: {type: string, format: date}
+                      daysWithSamples: {type: integer}
+                      dailyReports: {type: integer}
+                  metrics:
+                    type: object
+                    properties:
+                      observedAccounts: {type: integer}
+                      syncReadOperations: {type: number}
+                      syncWriteOperations: {type: number}
+                      syncCheckOperations: {type: number}
+                      bookUploadBytes: {type: number}
+                      bookDownloadBytes: {type: number}
+                      driveUnits: {type: number}
+                      journalOps: {type: number}
+                      checkpointRequests: {type: number}
+                      checkpointUnits: {type: number}
+                      currentAccounts:
+                        type: object
+                        properties:
+                          total: {type: integer}
+                          subscribers: {type: integer}
+                          couponAccounts: {type: integer}
+                      activity:
+                        type: object
+                        properties:
+                          dau: {type: integer}
+                          dauSubscribers: {type: integer}
+                          mau: {type: integer}
+                          mauSubscribers: {type: integer}
+                          sampledDays: {type: integer}
+                          countries:
+                            type: array
+                            items:
+                              type: object
+                              required: [country, accounts, subscribers]
+                              properties:
+                                country: {type: [string, 'null']}
+                                accounts: {type: integer}
+                                subscribers: {type: integer}
+                      subscriptionStarts:
+                        type: array
+                        items:
+                          type: object
+                          required: [source, records, accounts]
+                          properties:
+                            source: {type: string}
+                            records: {type: integer}
+                            accounts: {type: integer}
+                      settledThresholds:
+                        type: array
+                        items:
+                          type: object
+                          required: [limitKey, threshold, observedAccounts, reachedAccounts, subscriberObserved, subscriberReached, freeObserved, freeReached]
+                          properties:
+                            limitKey: {type: string}
+                            threshold: {type: integer, minimum: 1, maximum: 100}
+                            observedAccounts: {type: integer}
+                            reachedAccounts: {type: integer}
+                            subscriberObserved: {type: integer}
+                            subscriberReached: {type: integer}
+                            freeObserved: {type: integer}
+                            freeReached: {type: integer}
+                      observedDenials:
+                        type: array
+                        items:
+                          type: object
+                          required: [limitKey, window, deniedOperations, deniedAccounts]
+                          properties:
+                            limitKey: {type: string}
+                            window: {type: string}
+                            deniedOperations: {type: integer}
+                            deniedAccounts: {type: integer}
+                    required: [observedDenials]
+        '204':
+          description: No snapshot
+        '400':
+          description: Invalid date range
+        '403':
+          description: Requires admin authorization
+    post:
+      operationId: refreshUsageReport
+      summary: Explicit bounded owner refresh for at most 31 complete UTC days
+      responses:
+        <<: *usageReportResponses
+        '409':
+          description: Another refresh is in progress
+        '429':
+          description: Refresh cooldown
+  /admin/coupons:
+    get:
+      operationId: listCouponCampaigns
+      summary: List authorized coupon campaign metadata
+      parameters:
+        - &v3Cursor
+          in: query
+          name: cursor
+          schema: {type: string, format: uuid}
+        - &v3Limit
+          in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 49, default: 20}
+        - &v3From
+          in: query
+          name: from
+          schema: {type: string, format: date}
+        - &v3Through
+          in: query
+          name: through
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: Coupon campaign page without code digest
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: &couponCampaign
+                      type: object
+                      required: [id, label, durationMonths, claimBefore, cap, redeemed, paused, revision]
+                      properties:
+                        id: {type: string, format: uuid}
+                        label: {type: string}
+                        durationMonths: {type: integer, minimum: 1}
+                        claimBefore: {type: string, format: date-time}
+                        cap: {type: integer, minimum: 1}
+                        redeemed: {type: integer, minimum: 0}
+                        paused: {type: boolean}
+                        revision: {type: integer, minimum: 1}
+                  nextCursor: &v3Next
+                    type: [string, 'null']
+                    format: uuid
+        '403':
+          description: Owner permission required
+    post:
+      operationId: createCouponCampaign
+      summary: Create a flexible whole-month coupon
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, label, planCode, durationMonths, claimBefore, redemptionCap, reason]
+              properties:
+                code: {type: string, minLength: 3, maxLength: 64, writeOnly: true}
+                label: {type: string, maxLength: 100}
+                planCode: {const: subscriber}
+                durationMonths: {type: integer, minimum: 1, maximum: 2147483647}
+                claimBefore: {type: string, format: date-time}
+                redemptionCap: {type: integer, minimum: 1}
+                reason: {type: string, maxLength: 500}
+      responses: &couponResponse
+        '200':
+          description: Campaign metadata
+          content:
+            application/json:
+              schema: *couponCampaign
+        '400':
+          description: Invalid input
+        '403':
+          description: Owner permission required
+        '409':
+          description: Code collision or stale revision
+        '503':
+          description: Coupon signing capability unavailable
+  /admin/coupons/{id}/pause:
+    put:
+      operationId: updateCouponPause
+      summary: Pause or resume future coupon claims
+      parameters:
+        - &v3Id
+          in: path
+          name: id
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, paused, reason]
+              properties:
+                revision: {type: integer, minimum: 1}
+                paused: {type: boolean}
+                reason: {type: string, maxLength: 500}
+      responses: *couponResponse
+  /admin/coupons/deliveries/retry:
+    post:
+      operationId: retryCouponDeliveries
+      summary: Owner retry of a bounded due entitlement delivery batch
+      responses:
+        '200':
+          description: Delivery batch summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [examined, applied, pending, expired]
+                properties:
+                  examined: {type: integer}
+                  applied: {type: integer}
+                  pending: {type: integer}
+                  expired: {type: integer}
+        '403':
+          description: Owner permission required
+  /admin/orders:
+    get:
+      operationId: listPaymentOrders
+      summary: Read provider-neutral order records
+      parameters:
+        - *v3Cursor
+        - *v3Limit
+        - *v3From
+        - *v3Through
+        - in: query
+          name: accountId
+          schema: {type: string, format: uuid}
+        - in: query
+          name: orderId
+          schema: {type: string, format: uuid}
+        - in: query
+          name: provider
+          schema: {type: string}
+        - in: query
+          name: merchant
+          schema: {type: string}
+        - in: query
+          name: environment
+          schema: {type: string, enum: [test, live]}
+        - in: query
+          name: providerRef
+          schema: {type: string}
+          description: Exact order or attempt reference scoped to provider, merchant and environment
+      responses:
+        '200':
+          description: Order page with monetary values in exact minor-unit strings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: &v3Order
+                      type: object
+                      required: [id, accountId, planCode, environment, currency, amountMinor, createdAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        accountId: {type: string, format: uuid}
+                        planCode: {type: string}
+                        environment: {type: string, enum: [test, live]}
+                        currency: {type: string}
+                        amountMinor: {type: string, pattern: '^[0-9]+$'}
+                        createdAt: {type: string, format: date-time}
+                  nextCursor: *v3Next
+        '403':
+          description: Owner permission required
+  /admin/orders/{id}:
+    get:
+      operationId: readPaymentOrder
+      summary: Read an order's recent attempts and financial effects
+      parameters:
+        - *v3Id
+      responses:
+        '200':
+          description: Order details without sensitive provider verification material
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order, attempts, effects, truncated]
+                properties:
+                  order: *v3Order
+                  attempts:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, provider, merchant, environment, providerOrderRef, providerAttemptRef, createdAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        provider: {type: string}
+                        merchant: {type: string}
+                        environment: {type: string, enum: [test, live]}
+                        providerOrderRef: {type: [string, 'null']}
+                        providerAttemptRef: {type: [string, 'null']}
+                        createdAt: {type: string, format: date-time}
+                  effects:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, attemptId, kind, amountMinor, occurredAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        attemptId: {type: string, format: uuid}
+                        kind: {type: string}
+                        amountMinor: {type: string, pattern: '^[0-9]+$'}
+                        occurredAt: {type: string, format: date-time}
+                  truncated: {type: boolean}
+        '403':
+          description: Owner permission required
+        '404':
+          description: Order unavailable
   /admin/readers:
     get:
       operationId: searchReaders
@@ -1749,6 +2345,10 @@ paths:
                           format: date-time
                   hasMoreSubscriptions:
                     type: boolean
+                  accessSource: {type: string, enum: [free, coupon, unknown]}
+                  accessExpiresAt: {type: [string, 'null'], format: date-time}
+                  country: {type: [string, 'null']}
+                  countryObservedOn: {type: [string, 'null'], format: date}
         "403":
           description: Staff access is required
         "404":

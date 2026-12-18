@@ -327,3 +327,53 @@ it('uses daily booked amounts, configurable medians and the fallback floors in t
   expect(protectionExpired('throttled', now, now)).toBe(true);
   expect(protectionExpired('suspended', null, now)).toBe(false);
 });
+
+it('records only settled usage under the policy captured at reservation', async () => {
+  const { stub } = await fixture();
+  const now = Date.now();
+  await runInDurableObject(stub, (_instance, state) => state.storage.transactionSync(() => {
+    const usage = new SqliteUsage(state.storage.sql);
+    const limit = (key: LimitKey) => key === 'books.down.bytesPerDay' ? 100 : 10_000;
+    const first = usage.reserve(download(90, 0), 'device-a', now, limit, [25, 90], 'free');
+    expect(usage.report(utcDay(now)).measurements).toBeUndefined();
+    usage.commit(first.resId, 'device-a', { driveUnits: 0, bytes: 20 });
+    const initial = usage.report(utcDay(now)).measurements!.find(row => row.limitKey === 'books.down.bytesPerDay');
+    expect(initial).toEqual({ limitKey: 'books.down.bytesPerDay', plan: 'free', configured: [25, 90], reached: [] });
+    expect(usage.commit(first.resId, 'device-a', { driveUnits: 0, bytes: 90 })).toBe(false);
+    const second = usage.reserve(download(70, 0), 'device-a', now, limit, [25, 90], 'subscriber');
+    usage.commit(second.resId, 'device-a', { driveUnits: 0, bytes: 70 });
+    const rows = usage.report(utcDay(now)).measurements!.filter(row => row.limitKey === 'books.down.bytesPerDay');
+    expect(rows).toEqual([
+      { limitKey: 'books.down.bytesPerDay', plan: 'free', configured: [25, 90], reached: [] },
+      { limitKey: 'books.down.bytesPerDay', plan: 'subscriber', configured: [25, 90], reached: [25, 90] },
+    ]);
+  }));
+});
+
+it('records one consented foreground sample per reader UTC day', async () => {
+  const { stub } = await fixture();
+  const day = utcDay(Date.now());
+  await runInDurableObject(stub, (_instance, state) => state.storage.transactionSync(() => {
+    const usage = new SqliteUsage(state.storage.sql);
+    usage.recordForeground(day, 'free', 'EG');
+    usage.recordForeground(day, 'subscriber', 'US');
+    expect(usage.report(day).activity).toEqual({ country: 'EG', plan: 'free' });
+    expect(usage.report(day).syncWrites).toBe(0);
+    usage.recordReadingJournal(day, 5);
+    const held = usage.reserve({kind: 'reading.checkpoint', estimate: {driveUnits: 50, bytes: 0}}, 'reading-checkpoint', Date.now(), () => 1000);
+    usage.commit(held.resId, 'reading-checkpoint', {driveUnits: 50, bytes: 0});
+    expect(usage.report(day).syncActivity).toEqual({journalOps: 5, checkpointRequests: 1, checkpointUnits: 50});
+  }));
+});
+
+it('allows explicit per-plan overage while measuring the nominal threshold', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('books.down.bytesPerDay','100','test','test',0), ('usage.overage.books.down.bytesPerDay','50','test','test',0)");
+  });
+  const held = await ledger.reserve(rk, a.ctx, download(125, 0));
+  await ledger.commit(rk, a.ctx, held.resId, { driveUnits: 0, bytes: 125 });
+  const report = await runInDurableObject(stub, (_instance, state) => new SqliteUsage(state.storage.sql).report(utcDay(Date.now())));
+  expect(report.measurements?.find(row => row.limitKey === 'books.down.bytesPerDay')?.reached).toContain(100);
+  await expect(ledger.reserve(rk, a.ctx, download(26, 0))).rejects.toMatchObject({ detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' } });
+});

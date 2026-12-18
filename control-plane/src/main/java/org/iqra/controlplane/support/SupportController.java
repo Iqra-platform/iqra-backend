@@ -9,7 +9,11 @@ import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import org.iqra.controlplane.admin.CouponDelivery;
+import org.iqra.controlplane.admin.CouponService;
+import org.springframework.beans.factory.annotation.Value;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -35,9 +39,13 @@ class SupportController {
     private final SupportInbox inbox;
     private final SupportPolicy policy;
     private final NotificationPreferences preferences;
+    private final CouponService coupons;
+    private final CouponDelivery couponDelivery;
+    private final boolean couponRedemptionEnabled;
 
     SupportController(ObjectMapper json, SupportTickets tickets, StaffSupport staff, SupportInbox inbox,
-                      SupportPolicy policy, NotificationPreferences preferences) {
+                      SupportPolicy policy, NotificationPreferences preferences, CouponService coupons,
+                      CouponDelivery couponDelivery, @Value("${IQRA_COUPON_REDEMPTION_ENABLED:false}") boolean couponRedemptionEnabled) {
         this.reader = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
         this.tickets = tickets;
@@ -45,6 +53,9 @@ class SupportController {
         this.inbox = inbox;
         this.policy = policy;
         this.preferences = preferences;
+        this.coupons = coupons;
+        this.couponDelivery = couponDelivery;
+        this.couponRedemptionEnabled = couponRedemptionEnabled;
     }
 
     @PostMapping(path = "/internal/support/{action}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -53,6 +64,13 @@ class SupportController {
         var identity = reader(envelope);
         ObjectNode input = object(envelope.path("input"));
         return switch (action) {
+            case "redeem-coupon" -> {
+                if (!couponRedemptionEnabled) throw new SupportException(404, "not_found");
+                fields(input, "code");
+                String code = plain(input, "code", 64, false, true);
+                var grant = coupons.redeemAuthenticated(identity.id(), identity.routingKey(), code, Instant.now());
+                yield ok(couponDelivery.deliver(identity.id(), grant));
+            }
             case "create" -> ResponseEntity.status(201).headers(PRIVATE_HEADERS).body(tickets.create(identity, create(input)));
             case "follow-up" -> ok(tickets.followUp(identity, followUp(input)));
             case "detail" -> {

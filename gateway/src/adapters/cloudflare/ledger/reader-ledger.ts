@@ -167,6 +167,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       }, {
         assertAuthorized: verify,
         afterWrite: () => {
+          const { minute_count, day_count } = this.sql.exec<{ minute_count: number; day_count: number }>(
+            'SELECT minute_count, day_count FROM sync_admission WHERE day=?', utcDay(now)).one();
+          this.usage.recordReadingJournal(utcDay(now), day_count);
+          const thresholds = resolveLimit('usage.thresholds', account.plan, settings, this.override('usage.thresholds', now));
+          if (Array.isArray(thresholds)) {
+            this.usage.recordThresholdSample(utcDay(now), 'readingSync.appendOpsPerMinute', account.plan, thresholds, minute_count, readLimit('readingSync.appendOpsPerMinute'));
+            this.usage.recordThresholdSample(utcDay(now), 'readingSync.appendOpsPerDay', account.plan, thresholds, day_count, readLimit('readingSync.appendOpsPerDay'));
+          }
           jobs.markDirty(account.rk, now, checkpointSettings(account.plan, settings));
           (this.maintenance || this.readingMaintenance || undefined)?.schedule();
         },
@@ -174,7 +182,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       return { ok: true as const, data: { ...result, configVersion,
         needsSync: (applied?.kind === 'pull' ? applied.after : 0) < result.revision } };
     } catch (error) {
-      if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
+      if (error instanceof LedgerFailure) {
+        if (error.detail.code === 'rate_limited' && ['readingSync.appendOpsPerMinute', 'readingSync.appendOpsPerDay'].includes(error.detail.limit)) {
+          const limit = error.detail.limit;
+          this.usageCommand(() => this.usage.recordHit(utcDay(Date.now()), limit));
+        }
+        return { ok: false as const, error: error.detail };
+      }
       throw error;
     }
   }
@@ -287,7 +301,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
           const reservation = this.ctx.storage.transactionSync(() => {
             try {
               return this.usage.reserve({ kind: 'reading.checkpoint', estimate }, installId, now,
-                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : []);
+                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : [], current.plan, key => this.nominalBudgetLimit(current, key, now, settings));
             } catch (error) {
               if (!(error instanceof BudgetLimitFailure)) throw error;
               this.recordBudgetHit(current, error.observation, 'reading.checkpoint', now, settings);
@@ -430,12 +444,20 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: reply.data.session };
   }
 
-  authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox'): LedgerReply<number | null> {
+  recordForeground(reference: SessionReference, country: string | null): LedgerReply<void> {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    if (country !== null && !/^[A-Z]{2}$/.test(country)) return fail('bad_request');
+    return this.usageCommand(() => { this.usage.recordForeground(utcDay(now), account.plan, country); });
+  }
+
+  authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox' | 'coupon'): LedgerReply<number | null> {
     const now = Date.now();
     if (!this.authorized(reference, now)) return fail('session_revoked');
     if (!mutation) return { ok: true, data: null };
     const window = now - now % minuteMs;
-    const key = mutation === 'inbox' ? 'support-inbox-attempt-window' : 'support-attempt-window';
+    const key = mutation === 'coupon' ? 'coupon-attempt-window' : mutation === 'inbox' ? 'support-inbox-attempt-window' : 'support-attempt-window';
     const stored = this.ctx.storage.kv.get<{ window: number; count: number }>(key);
     const count = stored?.window === window ? stored.count : 0;
     if (count >= 20) return { ok: true, data: window + minuteMs };
@@ -512,7 +534,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const result = this.usageCommand<LedgerReply<Reservation>>(() => {
       try {
         const reservation = this.usage.reserve(op, ctx.installId, now, key => this.budgetLimit(account, key, now, settings),
-          Array.isArray(thresholds) ? thresholds : []);
+          Array.isArray(thresholds) ? thresholds : [], account.plan, key => this.nominalBudgetLimit(account, key, now, settings));
         return { ok: true, data: reservation };
       } catch (error) {
         if (!(error instanceof BudgetLimitFailure)) throw error;
@@ -561,6 +583,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     if (this.maintenance) {
       this.ctx.storage.transactionSync(() => {
         this.recordFree(utcDay(now), 'syncChecks');
+        const thresholds = resolveLimit('usage.thresholds', account.plan, settings, this.override('usage.thresholds', now));
+        if (Array.isArray(thresholds)) this.usage.recordThresholdSample(utcDay(now), limit, account.plan, thresholds, count, limitValue);
         this.maintenance?.schedule();
       });
     } else this.recordFree(utcDay(now), 'syncChecks');
@@ -574,9 +598,19 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       key => this.numericLimit(account.plan, key, now, settings));
   }
 
-  private budgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
+  private nominalBudgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
     const normal = this.numericLimit(account.plan, key, now, settings);
     return account.state === 'throttled' ? Math.floor(normal / 2) : normal;
+  }
+
+  private budgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
+    const normal = this.nominalBudgetLimit(account, key, now, settings);
+    if (account.state === 'throttled') return normal;
+    const overage = ('usage.overage.' + key) as LimitKey;
+    if (!Object.hasOwn(limits, overage)) return normal;
+    const definition = limits[key];
+    if (definition.type !== 'integer') return normal;
+    return Math.min(definition.max, Math.floor(normal * (100 + this.numericLimit(account.plan, overage, now, settings)) / 100));
   }
 
   private featureDenied(account: Account, feature: SwitchKey | undefined, settings: ControlSnapshot, now: number) {
@@ -655,14 +689,55 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       const now = Date.now();
       const account = this.account();
       if (!account || account.state === 'deleting' || (delivery.signedAt + 1) * 1000 <= account.created_at) return fail('not_found');
+      if ((command.kind === 'entitlement' || command.kind === 'access') && command.accountId !== account.account_id) return fail('not_found');
       this.sql.exec('DELETE FROM admin_deliveries WHERE expires_at < ?', delivery.now);
-      if (this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
+      if (command.kind === 'plan') {
+        const managed = this.sql.exec<{ revision: number }>('SELECT revision FROM entitlement_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+        // A managed account never acknowledges an unversioned plan change.
+        if (managed) return { ok: false, error: { code: 'conflict', rev: managed.revision } };
+      }
+      if (command.kind !== 'entitlement' && command.kind !== 'access' && this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
         return { ok: true, data: { accountId: account.account_id } };
       }
       switch (command.kind) {
         case 'plan':
           this.sql.exec('UPDATE account SET plan=?, plan_until=? WHERE id=1', command.plan, command.until);
           break;
+        case 'entitlement': {
+          const previous = this.sql.exec<{ revision: number; plan: Plan; plan_until: number | null }>(
+            'SELECT revision, plan, plan_until FROM entitlement_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+          if (previous && command.revision <= previous.revision) {
+            if (command.revision === previous.revision && command.plan === previous.plan && command.until === previous.plan_until) {
+              return { ok: true, data: { accountId: account.account_id } };
+            }
+            return { ok: false, error: { code: 'conflict', rev: previous.revision } };
+          }
+          this.sql.exec(`
+            INSERT INTO entitlement_snapshot(account_id, revision, plan, plan_until) VALUES (?,?,?,?)
+            ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision, plan=excluded.plan, plan_until=excluded.plan_until
+          `, account.account_id, command.revision, command.plan, command.until);
+          this.sql.exec('UPDATE account SET plan=?, plan_until=? WHERE id=1', command.plan, command.until);
+          break;
+        }
+        case 'access': {
+          const previous = this.sql.exec<{ revision: number; blocked: number }>(
+            'SELECT revision, blocked FROM admin_access_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+          if (previous && command.revision <= previous.revision) {
+            if (command.revision === previous.revision && Number(command.blocked) === previous.blocked) {
+              return { ok: true, data: { accountId: account.account_id } };
+            }
+            return { ok: false, error: { code: 'conflict', rev: previous.revision } };
+          }
+          this.sql.exec(
+            'INSERT INTO admin_access_snapshot(account_id, revision, blocked) VALUES (?,?,?) ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision, blocked=excluded.blocked',
+            account.account_id, command.revision, Number(command.blocked));
+          const updated = this.account()!;
+          if (updated.state !== account.state) {
+            this.protection.enqueue(account, now, { kind: 'account.state', from: account.state, to: updated.state,
+              until: updated.state_until, reason: 'admin_access' });
+          }
+          break;
+        }
         case 'limits':
           for (const [key, value] of Object.entries(command.overrides)) {
             this.sql.exec(`INSERT INTO overrides (key,value,reason,set_by,set_at,expires_at) VALUES (?,?,?,'control-plane',?,NULL)
@@ -670,7 +745,9 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
               set_at=excluded.set_at, expires_at=NULL`, key, JSON.stringify(value), command.reason, now);
           }
           break;
-        case 'state':
+        case 'state': {
+          const managed = this.sql.exec<{ revision: number }>('SELECT revision FROM admin_access_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+          if (managed) return { ok: false, error: { code: 'conflict', rev: managed.revision } };
           if (command.state === 'blocked') {
             if (!this.maintenance && this.sql.exec('SELECT 1 FROM google_grant').toArray().length) return fail('busy');
             this.revokeAdminSessions(now);
@@ -683,6 +760,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
               until: command.until, reason: command.reason });
           }
           break;
+        }
         case 'sessions/revoke':
           this.revokeAdminSessions(now);
           break;
@@ -691,6 +769,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.maintenance?.schedule();
       return { ok: true, data: { accountId: account.account_id } };
     });
+  }
+
+  customerUsage(accountId: string) {
+    const account = this.account();
+    if (!account || account.account_id !== accountId || account.state === 'deleting') return null;
+    const now = Date.now();
+    const usage = this.usage.view(now, this.freeRequests);
+    return { accountId, asOf: now, today: usage.today, week: usage.week, month: usage.month };
   }
 
   summary() {
@@ -728,9 +814,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   private account() {
     return this.sql.exec<Account>(
-      `SELECT account_id, rk, email, name, picture, created_at,
-        CASE WHEN plan_until <= ? THEN 'free' ELSE plan END AS plan, state, state_until, state_reason,
-        ladder_hour, ladder_events, flagged_at FROM account WHERE id = 1`,
+      `SELECT a.account_id, rk, email, name, picture, created_at,
+        CASE WHEN plan_until <= ? THEN 'free' ELSE plan END AS plan,
+        CASE WHEN hold.blocked=1 AND a.state<>'deleting' THEN 'blocked' ELSE a.state END AS state,
+        CASE WHEN hold.blocked=1 AND a.state<>'deleting' THEN NULL ELSE a.state_until END AS state_until,
+        CASE WHEN hold.blocked=1 AND a.state<>'deleting' THEN 'admin_access' ELSE a.state_reason END AS state_reason,
+        ladder_hour, ladder_events, flagged_at FROM account a
+        LEFT JOIN admin_access_snapshot hold ON hold.account_id=a.account_id WHERE a.id=1`,
       Date.now(),
     ).toArray()[0];
   }

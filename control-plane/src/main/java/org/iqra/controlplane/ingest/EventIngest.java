@@ -113,7 +113,7 @@ class EventIngest {
     }
 
     private void delete(UUID account, JsonNode data) {
-        db.update("UPDATE iqra.accounts SET email=NULL, deleted_at=? WHERE id=?", time(data, "deletedAt"), account);
+        db.update("UPDATE iqra.accounts SET email=NULL, last_country=NULL, country_observed_on=NULL, deleted_at=? WHERE id=?", time(data, "deletedAt"), account);
         db.update("DELETE FROM iqra.notification_preferences WHERE account_id=?", account);
         db.update("DELETE FROM iqra.campaign_inbox WHERE account_id=?", account);
         db.update("DELETE FROM iqra.campaign_preview_accounts WHERE account_id=?", account);
@@ -131,25 +131,29 @@ class EventIngest {
                 VALUES (?, ?, ?) ON CONFLICT (event_id) DO NOTHING
                 """, event.id(), account, day);
         if (claim == 0) return;
-        db.update("""
+        int updated = db.update("""
                 INSERT INTO iqra.reader_usage_daily AS usage (account_id, day, event_id, plan_code,
                     sync_checks, sync_writes, sync_reads, sync_conflicts, other_requests, drive_units, down_count,
-                    down_bytes, restore_bytes, up_count, up_bytes, calendar_calls, shard_bytes_up, limit_hits, max_pct)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
+                    down_bytes, restore_bytes, up_count, up_bytes, calendar_calls, shard_bytes_up, limit_hits, max_pct, measurements, activity, sync_activity)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb)
                 ON CONFLICT (account_id, day) DO UPDATE SET
                     event_id=excluded.event_id, plan_code=excluded.plan_code, sync_checks=excluded.sync_checks,
                     sync_writes=excluded.sync_writes, sync_reads=excluded.sync_reads, sync_conflicts=excluded.sync_conflicts,
                     other_requests=excluded.other_requests, drive_units=excluded.drive_units, down_count=excluded.down_count,
                     down_bytes=excluded.down_bytes, restore_bytes=excluded.restore_bytes, up_count=excluded.up_count,
                     up_bytes=excluded.up_bytes, calendar_calls=excluded.calendar_calls, shard_bytes_up=excluded.shard_bytes_up,
-                    limit_hits=excluded.limit_hits, max_pct=excluded.max_pct
+                    limit_hits=excluded.limit_hits, max_pct=excluded.max_pct, measurements=excluded.measurements, activity=excluded.activity, sync_activity=excluded.sync_activity
                 WHERE excluded.event_id COLLATE "C" > usage.event_id COLLATE "C"
                 """, account, day, event.id(), d.path("plan").asText(), d.path("syncChecks").asInt(),
                 d.path("syncWrites").asInt(), d.path("syncReads").asInt(), d.path("syncConflicts").asInt(),
                 d.path("otherRequests").asInt(), d.path("driveUnits").asInt(), d.path("downCount").asInt(),
                 d.path("downBytes").asLong(), d.path("restoreBytes").asLong(), d.path("upCount").asInt(),
                 d.path("upBytes").asLong(), d.path("calendarCalls").asInt(), d.path("shardBytesUp").asLong(),
-                d.path("limitHits").toString(), d.path("marks").toString());
+                d.path("limitHits").toString(), d.path("marks").toString(), d.has("measurements") ? d.path("measurements").toString() : null, d.has("activity") ? d.path("activity").toString() : null, d.has("syncActivity") ? d.path("syncActivity").toString() : null);
+        if (updated > 0 && d.has("activity")) db.update("""
+                UPDATE iqra.accounts SET last_country=?, country_observed_on=?
+                WHERE id=? AND deleted_at IS NULL AND (country_observed_on IS NULL OR country_observed_on<=?)
+                """, d.path("activity").path("country").textValue(), day, account, day);
     }
 
     private void governor(EventBatch.Event event) {
