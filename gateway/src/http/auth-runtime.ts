@@ -6,11 +6,13 @@ import { WebCrypto } from '../adapters/crypto/web-crypto';
 import { GoogleOAuth } from '../adapters/google/oauth';
 import { GoogleSyncDrive } from '../adapters/google/sync-drive';
 import { GoogleBooksDrive } from '../adapters/google/books-drive';
+import { GoogleCalendarClient } from '../adapters/google/calendar-drive';
 import { GoogleSignIn } from '../core/auth/google-sign-in';
 import { AuthHttp } from './auth';
 import { supportClient, type SupportEnv } from './support';
 import type { SyncShardsDrive, SyncShardsLedger } from './sync-shards';
 import type { BooksDrive, BooksLedger } from './books';
+import type { CalendarDrive, CalendarLedger } from './calendar';
 import { LedgerFailure } from '../core/types';
 
 export type AuthEnv = SupportEnv & {
@@ -38,6 +40,7 @@ export async function buildAuth(
   overrides?: {
     syncDrive?: SyncShardsDrive;
     booksDrive?: BooksDrive;
+    calendarDrive?: CalendarDrive;
     accessToken?: SyncShardsLedger['googleAccessToken'];
   },
 ) {
@@ -140,7 +143,15 @@ export async function buildAuth(
     },
     drive: overrides?.booksDrive ?? new GoogleBooksDrive(googleFetch),
   };
-  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, books, support: supportClient(env, Date.now, fetch, async (identity) => {
+  const calendar: { ledger: CalendarLedger; drive: CalendarDrive } = {
+    ledger: {
+      googleAccessToken,
+      reserve: async (identity, ctx, op) => ledger.reserve(identity.rk, ctx, op),
+      commit: async (identity, ctx, resId, actual) => ledger.commit(identity.rk, ctx, resId, actual),
+    },
+    drive: overrides?.calendarDrive ?? new GoogleCalendarClient(googleFetch),
+  };
+  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, books, calendar, support: supportClient(env, Date.now, fetch, async (identity) => {
       const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;

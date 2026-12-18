@@ -6,6 +6,7 @@ import { readerAdmin } from './reader-admin';
 import { manualCheckpoint, manualCheckpointPath } from './manual-checkpoint';
 import { syncShardMethods } from './sync-shards';
 import { booksMethods } from './books';
+import { calendarMethods } from './calendar';
 import { governorShards } from '../core/governor';
 import type { GovernorEnv } from '../adapters/cloudflare/governor/governor-object';
 
@@ -36,7 +37,8 @@ export default {
     const isReadingPoc = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const isSyncShard = syncShardMethods(path) !== null;
     const isBooks = booksMethods(path) !== null;
-    if ((!sessionMethod(path) && !isSyncShard && !isBooks && !supportMethods(path).length)
+    const isCalendar = calendarMethods(path) !== null;
+    if ((!sessionMethod(path) && !isSyncShard && !isBooks && !isCalendar && !supportMethods(path).length)
       || (isReadingPoc && !env.READING_SYNC_POC_READER_KEY)) return new Response(null, { status: 404 });
     try {
       if (!auth || lastAuthEnv !== env) {
