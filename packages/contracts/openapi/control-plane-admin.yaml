@@ -2242,6 +2242,8 @@ paths:
                         - kind
                         - subject
                         - updatedAt
+                        - steps
+                        - diagnostics
                   total: {type: [integer, 'null'], minimum: 0}
                   nextCursor:
                     anyOf:

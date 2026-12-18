@@ -28,7 +28,7 @@ class StaffSupport {
     }
 
     record StaffTicket(UUID id,long reference,String kind,String subject,String status,long revision,Instant createdAt,Instant updatedAt,
-                       UUID accountId,String maskedEmail,String country) {}
+                       UUID accountId,String maskedEmail,String country,String steps,com.fasterxml.jackson.databind.JsonNode diagnostics) {}
     record StaffPage(List<StaffTicket> items,String nextCursor,Long total) {}
     @Transactional(readOnly = true)
     public StaffPage list(String kind,String status,Long reference,SupportTickets.Cursor cursor,int limit,Integer page,boolean includeTotal,
@@ -55,7 +55,7 @@ class StaffSupport {
               CASE WHEN position('@' IN a.email)>1 THEN left(a.email,1)||'•••@'||split_part(a.email,'@',2) END AS masked_email,a.last_country
             """+filter+" AND (?::timestamptz IS NULL OR (t.updated_at,t.id)<(?,?)) ORDER BY t.updated_at DESC,t.id DESC LIMIT ? OFFSET ?",
             (row,index)->new StaffTicket(row.getObject(1,UUID.class),row.getLong(2),row.getString(3),row.getString(4),row.getString(5),
-                row.getLong(6),row.getTimestamp(7).toInstant(),row.getTimestamp(8).toInstant(),row.getObject(9,UUID.class),row.getString(10),row.getString(11)),args.toArray());
+                row.getLong(6),row.getTimestamp(7).toInstant(),row.getTimestamp(8).toInstant(),row.getObject(9,UUID.class),row.getString(10),row.getString(11),null,null),args.toArray());
         var items=List.copyOf(rows.subList(0,Math.min(rows.size(),limit)));
         var tail=items.isEmpty()?null:items.getLast();
         return new StaffPage(items,rows.size()>items.size()?tail.updatedAt()+"/"+tail.id():null,total);

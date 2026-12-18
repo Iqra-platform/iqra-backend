@@ -2792,8 +2792,8 @@ export interface operations {
                             accountId?: string;
                             maskedEmail?: string | null;
                             country?: string | null;
-                            steps?: string | null;
-                            diagnostics?: {
+                            steps: string | null;
+                            diagnostics: {
                                 appVersion: string;
                                 /** @enum {string} */
                                 deviceClass: "phone" | "tablet" | "desktop" | "unknown";
