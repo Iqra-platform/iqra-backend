@@ -1051,6 +1051,77 @@ class ControlPlanePostgresHttpTest {
     }
 
     @Test
+    void customerStateChangesSuspendWithDurationAndUnsuspendWithAudit() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada07";
+        String rk = "f".repeat(22);
+        assertEquals(200, send(create(550, account, rk, "state@example.com")).getStatusCode().value());
+        when(access.decode("state-owner")).thenReturn(Jwt.withTokenValue("state-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Cf-Access-Jwt-Assertion", "state-owner");
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> applied = mock(java.net.http.HttpResponse.class);
+        when(applied.statusCode()).thenReturn(204);
+        when(gateway.send(eq("POST"), eq("/internal/readers/" + rk + "/state"), any(byte[].class))).thenReturn(applied);
+
+        String path = "/admin/customers/" + account + "/state";
+        var suspendBody = json.createObjectNode().put("state", "suspended").put("durationHours", 72).put("reason", "Manual pause");
+        var suspended = body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(suspendBody, headers), JsonNode.class));
+        assertEquals("suspended", suspended.path("state").asText());
+        assertTrue(suspended.path("until").asLong() > Instant.now().toEpochMilli());
+        assertEquals("suspended", db.queryForObject("SELECT state FROM iqra.accounts WHERE id=?", String.class, UUID.fromString(account)));
+
+        var activateBody = json.createObjectNode().put("state", "active").put("reason", "Issue resolved");
+        var active = body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(activateBody, headers), JsonNode.class));
+        assertEquals("active", active.path("state").asText());
+        assertTrue(active.path("until").isNull());
+        assertEquals("active", db.queryForObject("SELECT state FROM iqra.accounts WHERE id=?", String.class, UUID.fromString(account)));
+        assertEquals(2, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='customer.state.change' AND target_id=?", account));
+    }
+
+    @Test
+    void usageReportAllowsTodayAndIncludesUnsettledLiveThresholdEvents() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada08";
+        String rk = "g".repeat(22);
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        long nowMs = today.atStartOfDay(ZoneOffset.UTC).plusMinutes(5).toInstant().toEpochMilli();
+        var hit = event(561, "limit.hit", account, rk).put("at", nowMs)
+                .put("limit", "drive.unitsPerDay").put("window", "day")
+                .put("value", 25200).put("limitValue", 25000).put("op", "shard.read");
+        assertEquals(200, send(create(560, account, rk, "today@example.com"), hit).getStatusCode().value());
+
+        try (var connection = owner(); var statement = connection.createStatement()) {
+            statement.execute("UPDATE iqra.admin_report_snapshots SET generated_at=CURRENT_TIMESTAMP-INTERVAL '2 minutes'");
+        }
+        when(access.decode("today-owner")).thenReturn(Jwt.withTokenValue("today-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", "today-owner");
+        String path = "/admin/reports/usage?from=" + today + "&through=" + today;
+        var report = body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class));
+        var thresholds = report.path("metrics").path("settledThresholds");
+        int seen25 = 0;
+        int seen90 = 0;
+        for (var row : thresholds) {
+            if ("drive.unitsPerDay".equals(row.path("limitKey").asText())) {
+                int pct = row.path("threshold").asInt();
+                if (pct == 25) {
+                    assertEquals(1, row.path("observedAccounts").asInt());
+                    assertEquals(1, row.path("reachedAccounts").asInt());
+                    seen25++;
+                } else if (pct == 90) {
+                    assertEquals(1, row.path("observedAccounts").asInt());
+                    assertEquals(1, row.path("reachedAccounts").asInt());
+                    seen90++;
+                }
+            }
+        }
+        assertEquals(1, seen25);
+        assertEquals(1, seen90);
+    }
+
+    @Test
     void readerCouponRedemptionRetriesDurableDeliveryWithoutASecondGrant() throws Exception {
         String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada05";
         String rk = "c".repeat(22);

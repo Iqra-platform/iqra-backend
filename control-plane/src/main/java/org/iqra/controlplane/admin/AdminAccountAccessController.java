@@ -21,6 +21,9 @@ class AdminAccountAccessController {
     record Access(long revision, UUID operationId, boolean blocked, boolean confirmed) {}
     record Change(long expectedRevision, UUID operationId, Boolean blocked, String reason) {}
     record Delivery(String rk, Access access) {}
+    record StateChange(String state, Integer durationHours, String reason) {}
+    record StateResult(String state, Long until) {}
+    record AccountRef(String rk, String state) {}
 
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
@@ -98,6 +101,57 @@ class AdminAccountAccessController {
             // The request may have been applied remotely; the same operation can be retried.
         }
         return response(delivery.access());
+    }
+
+    @PostMapping("/admin/customers/{id}/state")
+    ResponseEntity<StateResult> changeState(HttpServletRequest request, @PathVariable UUID id, @RequestBody StateChange change) {
+        String actor = owner(request);
+        if (change.state() == null || !java.util.Set.of("active", "suspended").contains(change.state())
+                || change.reason() == null || change.reason().isBlank() || change.reason().length() > 500)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        Long until = null;
+        if ("suspended".equals(change.state())) {
+            if (change.durationHours() == null || change.durationHours() < 1 || change.durationHours() > 2160)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+            until = java.time.Instant.now().plusSeconds(change.durationHours().longValue() * 3600L).toEpochMilli();
+        }
+        String trimmedReason = change.reason().trim();
+        AccountRef target = db.query(
+                "SELECT rk, state FROM iqra.accounts WHERE id=? AND identity_observed AND deleted_at IS NULL AND state<>'deleting'",
+                (row, index) -> new AccountRef(row.getString(1), row.getString(2)), id)
+                .stream().filter(ref -> ref.rk().matches("[A-Za-z0-9_-]{22}")).findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (read(id).blocked()) throw new ResponseStatusException(HttpStatus.CONFLICT, "Unblock account first");
+        GatewayClient client = gateway.getIfAvailable();
+        if (client == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        try {
+            var payload = json.createObjectNode().put("state", change.state()).put("reason", trimmedReason);
+            if (until != null) payload.put("until", until);
+            else payload.putNull("until");
+            var result = client.send("POST", "/internal/readers/" + target.rk() + "/state", json.writeValueAsBytes(payload));
+            if (result.statusCode() == 409) throw new ResponseStatusException(HttpStatus.CONFLICT);
+            if (result.statusCode() == 404) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            if (result.statusCode() != 204) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        } catch (IOException failed) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        Long finalUntil = until;
+        tx.executeWithoutResult(status -> {
+            db.update("UPDATE iqra.accounts SET state=? WHERE id=?", change.state(), id);
+            var after = json.createObjectNode().put("state", change.state());
+            if (finalUntil != null) after.put("until", finalUntil);
+            else after.putNull("until");
+            db.update("""
+                INSERT INTO iqra.audit_log(id, actor, action, target_type, target_id, reason, before, after)
+                VALUES (?, ?, 'customer.state.change', 'account', ?, ?, ?::jsonb, ?::jsonb)
+                """, UUID.randomUUID(), actor, id.toString(), trimmedReason,
+                json.createObjectNode().put("state", target.state()).toString(),
+                after.toString());
+        });
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new StateResult(change.state(), until));
     }
 
     private String account(UUID id, boolean lock) {
