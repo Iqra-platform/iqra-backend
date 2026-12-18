@@ -480,7 +480,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read audit records */
+        /** Read authorized audit metadata */
         get: operations["getAudit"];
         put?: never;
         post?: never;
@@ -805,6 +805,8 @@ export interface operations {
     listAdminCustomers: {
         parameters: {
             query?: {
+                page?: number;
+                includeTotal?: boolean;
                 accountId?: string;
                 plan?: string;
                 state?: "active" | "throttled" | "suspended" | "blocked";
@@ -814,6 +816,8 @@ export interface operations {
                 through?: string;
                 cursor?: string;
                 limit?: number;
+                limitKey?: string;
+                threshold?: number;
             };
             header?: never;
             path?: never;
@@ -844,6 +848,7 @@ export interface operations {
                             /** Format: date */
                             countryObservedOn?: string | null;
                         }[];
+                        total?: number | null;
                         /** Format: uuid */
                         nextCursor: string | null;
                     };
@@ -1159,6 +1164,8 @@ export interface operations {
     listAdminCustomerSubscriptions: {
         parameters: {
             query?: {
+                page?: number;
+                includeTotal?: boolean;
                 accountId?: string;
                 plan?: string;
                 state?: "active" | "throttled" | "suspended" | "blocked";
@@ -1211,6 +1218,7 @@ export interface operations {
                             /** Format: date-time */
                             periodEnd: string | null;
                         }[];
+                        total?: number | null;
                         /** Format: uuid */
                         nextCursor: string | null;
                     };
@@ -1286,13 +1294,33 @@ export interface operations {
                                 total?: number;
                                 subscribers?: number;
                                 couponAccounts?: number;
+                                newAccounts?: number;
                             };
+                            attention?: {
+                                openMessages?: number;
+                                pastDue?: number;
+                                uploadDenials?: number;
+                            };
+                            collections?: {
+                                /** Format: date */
+                                date?: string;
+                                currency?: string;
+                                grossMinor?: string;
+                                refundMinor?: string;
+                                review?: number;
+                                failures?: number;
+                            }[];
                             activity?: {
                                 dau?: number;
                                 dauSubscribers?: number;
                                 mau?: number;
                                 mauSubscribers?: number;
                                 sampledDays?: number;
+                                trend?: {
+                                    /** Format: date */
+                                    date?: string;
+                                    accounts?: number;
+                                }[];
                                 countries?: {
                                     country: string | null;
                                     accounts: number;
@@ -1401,13 +1429,33 @@ export interface operations {
                                 total?: number;
                                 subscribers?: number;
                                 couponAccounts?: number;
+                                newAccounts?: number;
                             };
+                            attention?: {
+                                openMessages?: number;
+                                pastDue?: number;
+                                uploadDenials?: number;
+                            };
+                            collections?: {
+                                /** Format: date */
+                                date?: string;
+                                currency?: string;
+                                grossMinor?: string;
+                                refundMinor?: string;
+                                review?: number;
+                                failures?: number;
+                            }[];
                             activity?: {
                                 dau?: number;
                                 dauSubscribers?: number;
                                 mau?: number;
                                 mauSubscribers?: number;
                                 sampledDays?: number;
+                                trend?: {
+                                    /** Format: date */
+                                    date?: string;
+                                    accounts?: number;
+                                }[];
                                 countries?: {
                                     country: string | null;
                                     accounts: number;
@@ -1479,6 +1527,8 @@ export interface operations {
     listCouponCampaigns: {
         parameters: {
             query?: {
+                page?: number;
+                includeTotal?: boolean;
                 cursor?: string;
                 limit?: number;
                 from?: string;
@@ -1509,6 +1559,7 @@ export interface operations {
                             paused: boolean;
                             revision: number;
                         }[];
+                        total?: number | null;
                         /** Format: uuid */
                         nextCursor: string | null;
                     };
@@ -1700,6 +1751,8 @@ export interface operations {
     listPaymentOrders: {
         parameters: {
             query?: {
+                page?: number;
+                includeTotal?: boolean;
                 cursor?: string;
                 limit?: number;
                 from?: string;
@@ -1711,6 +1764,7 @@ export interface operations {
                 environment?: "test" | "live";
                 /** @description Exact order or attempt reference scoped to provider, merchant and environment */
                 providerRef?: string;
+                status?: "pending" | "paid" | "failed" | "refunded" | "partial_refund" | "review";
             };
             header?: never;
             path?: never;
@@ -1737,7 +1791,13 @@ export interface operations {
                             amountMinor: string;
                             /** Format: date-time */
                             createdAt: string;
+                            maskedEmail?: string | null;
+                            country?: string | null;
+                            provider?: string | null;
+                            providerOrderRef?: string | null;
+                            status?: string;
                         }[];
+                        total?: number | null;
                         /** Format: uuid */
                         nextCursor: string | null;
                     };
@@ -1782,6 +1842,11 @@ export interface operations {
                             amountMinor: string;
                             /** Format: date-time */
                             createdAt: string;
+                            maskedEmail?: string | null;
+                            country?: string | null;
+                            provider?: string | null;
+                            providerOrderRef?: string | null;
+                            status?: string;
                         };
                         attempts: {
                             /** Format: uuid */
@@ -2531,10 +2596,13 @@ export interface operations {
     getAudit: {
         parameters: {
             query?: {
+                page?: number;
+                includeTotal?: boolean;
+                limit?: number;
                 from?: string;
-                to?: string;
+                through?: string;
+                action?: string;
                 targetId?: string;
-                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -2542,35 +2610,28 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Success */
+            /** @description Audit records without raw before and after payloads */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
+                        total?: number | null;
                         items: {
                             /** Format: uuid */
                             id: string;
-                            at: number;
+                            /** Format: date-time */
+                            at: string;
                             actor: string;
                             action: string;
                             targetType: string;
                             targetId: string;
                             reason: string;
-                            before: {
-                                [key: string]: unknown;
-                            } | null;
-                            after: {
-                                [key: string]: unknown;
-                            } | null;
                         }[];
-                        nextCursor: string | null;
                     };
                 };
             };
-            400: components["responses"]["Error400"];
-            401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
         };
     };
@@ -2690,11 +2751,15 @@ export interface operations {
     listSupportTickets: {
         parameters: {
             query?: {
+                page?: number;
+                includeTotal?: boolean;
                 kind?: "idea" | "bug";
                 status?: "new" | "in_review" | "needs_details" | "closed";
                 reference?: number;
                 cursor?: string;
                 limit?: number;
+                from?: string;
+                through?: string;
             };
             header?: never;
             path?: never;
@@ -2723,8 +2788,12 @@ export interface operations {
                             subject: string;
                             /** Format: date-time */
                             updatedAt: string;
-                            steps: string | null;
-                            diagnostics: {
+                            /** Format: uuid */
+                            accountId?: string;
+                            maskedEmail?: string | null;
+                            country?: string | null;
+                            steps?: string | null;
+                            diagnostics?: {
                                 appVersion: string;
                                 /** @enum {string} */
                                 deviceClass: "phone" | "tablet" | "desktop" | "unknown";
@@ -2733,6 +2802,7 @@ export interface operations {
                                 osVersion: string;
                             } | null;
                         }[];
+                        total?: number | null;
                         nextCursor: string | null;
                     };
                 };
