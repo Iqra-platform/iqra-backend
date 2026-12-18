@@ -194,6 +194,30 @@
           }
         }
       }
+    },
+    "activity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "country",
+        "plan"
+      ],
+      "properties": {
+        "country": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z]{2}$"
+        },
+        "plan": {
+          "type": "string",
+          "enum": [
+            "free",
+            "subscriber"
+          ]
+        }
+      }
     }
   },
   "required": [

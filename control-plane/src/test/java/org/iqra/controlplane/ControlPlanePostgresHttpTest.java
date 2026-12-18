@@ -839,6 +839,8 @@ class ControlPlanePostgresHttpTest {
                 .putArray("configured").add(25).add(90);
         ((ObjectNode) first.path("measurements").get(0)).putArray("reached").add(25);
         second.set("measurements", first.path("measurements").deepCopy());
+        first.putObject("activity").put("country","EG").put("plan","free");
+        second.putObject("activity").put("country","US").put("plan","subscriber");
         var denied = event(503, "limit.hit", account, key).put("at", eventAt)
                 .put("limit", "books.up.bytesPerDay").put("window", "day")
                 .put("value", 70).put("limitValue", 100).put("op", "book.upload");
@@ -869,6 +871,13 @@ class ControlPlanePostgresHttpTest {
         assertEquals(1, thresholds.get(0).path("reachedAccounts").asInt());
         assertEquals(1, thresholds.get(1).path("observedAccounts").asInt());
         assertEquals(0, thresholds.get(1).path("reachedAccounts").asInt());
+        var activity = refreshed.path("metrics").path("activity");
+        assertEquals(1, activity.path("dau").asInt());
+        assertEquals(1, activity.path("mau").asInt());
+        assertEquals(1, activity.path("dauSubscribers").asInt());
+        assertEquals(1, activity.path("countries").size());
+        assertEquals("US", activity.path("countries").get(0).path("country").asText());
+        assertEquals("US", db.queryForObject("SELECT last_country FROM iqra.accounts WHERE id=?", String.class, UUID.fromString(account)).trim());
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)));
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class)));
     }

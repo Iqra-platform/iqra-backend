@@ -820,6 +820,9 @@ export interface operations {
                             accessSource?: "free" | "coupon" | "unknown";
                             /** Format: date-time */
                             accessExpiresAt?: string | null;
+                            country?: string | null;
+                            /** Format: date */
+                            countryObservedOn?: string | null;
                         }[];
                         /** Format: uuid */
                         nextCursor: string | null;
@@ -1037,6 +1040,9 @@ export interface operations {
                                 accessSource?: "free" | "coupon" | "unknown";
                                 /** Format: date-time */
                                 accessExpiresAt?: string | null;
+                                country?: string | null;
+                                /** Format: date */
+                                countryObservedOn?: string | null;
                             };
                             planCode: string;
                             /** @enum {string} */
@@ -1101,6 +1107,9 @@ export interface operations {
                             /** @constant */
                             timezone: "UTC";
                             requestedDays: number;
+                            allTime?: boolean;
+                            /** Format: date */
+                            firstObservedDay?: string;
                             daysWithSamples: number;
                             dailyReports: number;
                         };
@@ -1112,6 +1121,28 @@ export interface operations {
                             bookUploadBytes?: number;
                             bookDownloadBytes?: number;
                             driveUnits?: number;
+                            currentAccounts?: {
+                                total?: number;
+                                subscribers?: number;
+                                couponAccounts?: number;
+                            };
+                            activity?: {
+                                dau?: number;
+                                dauSubscribers?: number;
+                                mau?: number;
+                                mauSubscribers?: number;
+                                sampledDays?: number;
+                                countries?: {
+                                    country: string | null;
+                                    accounts: number;
+                                    subscribers: number;
+                                }[];
+                            };
+                            subscriptionStarts?: {
+                                source: string;
+                                records: number;
+                                accounts: number;
+                            }[];
                             settledThresholds?: {
                                 limitKey: string;
                                 threshold: number;
@@ -1188,6 +1219,9 @@ export interface operations {
                             /** @constant */
                             timezone: "UTC";
                             requestedDays: number;
+                            allTime?: boolean;
+                            /** Format: date */
+                            firstObservedDay?: string;
                             daysWithSamples: number;
                             dailyReports: number;
                         };
@@ -1199,6 +1233,28 @@ export interface operations {
                             bookUploadBytes?: number;
                             bookDownloadBytes?: number;
                             driveUnits?: number;
+                            currentAccounts?: {
+                                total?: number;
+                                subscribers?: number;
+                                couponAccounts?: number;
+                            };
+                            activity?: {
+                                dau?: number;
+                                dauSubscribers?: number;
+                                mau?: number;
+                                mauSubscribers?: number;
+                                sampledDays?: number;
+                                countries?: {
+                                    country: string | null;
+                                    accounts: number;
+                                    subscribers: number;
+                                }[];
+                            };
+                            subscriptionStarts?: {
+                                source: string;
+                                records: number;
+                                accounts: number;
+                            }[];
                             settledThresholds?: {
                                 limitKey: string;
                                 threshold: number;
@@ -2638,6 +2694,9 @@ export interface operations {
                         accessSource?: "free" | "coupon" | "unknown";
                         /** Format: date-time */
                         accessExpiresAt?: string | null;
+                        country?: string | null;
+                        /** Format: date */
+                        countryObservedOn?: string | null;
                     };
                 };
             };

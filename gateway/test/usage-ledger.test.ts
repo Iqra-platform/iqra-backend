@@ -349,3 +349,15 @@ it('records only settled usage under the policy captured at reservation', async 
     ]);
   }));
 });
+
+it('records one consented foreground sample per reader UTC day', async () => {
+  const { stub } = await fixture();
+  const day = utcDay(Date.now());
+  await runInDurableObject(stub, (_instance, state) => state.storage.transactionSync(() => {
+    const usage = new SqliteUsage(state.storage.sql);
+    usage.recordForeground(day, 'free', 'EG');
+    usage.recordForeground(day, 'subscriber', 'US');
+    expect(usage.report(day).activity).toEqual({ country: 'EG', plan: 'free' });
+    expect(usage.report(day).syncWrites).toBe(0);
+  }));
+});

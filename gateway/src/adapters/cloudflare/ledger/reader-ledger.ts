@@ -430,6 +430,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: reply.data.session };
   }
 
+  recordForeground(reference: SessionReference, country: string | null): LedgerReply<void> {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    if (country !== null && !/^[A-Z]{2}$/.test(country)) return fail('bad_request');
+    return this.usageCommand(() => { this.usage.recordForeground(utcDay(now), account.plan, country); });
+  }
+
   authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox' | 'coupon'): LedgerReply<number | null> {
     const now = Date.now();
     if (!this.authorized(reference, now)) return fail('session_revoked');

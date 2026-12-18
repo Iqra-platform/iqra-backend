@@ -321,6 +321,11 @@ export interface components {
                 configured: number[];
                 reached: number[];
             }[];
+            activity?: {
+                country: string | null;
+                /** @enum {string} */
+                plan: "free" | "subscriber";
+            };
         };
         /** governor.daily */
         "governor.daily.schema": {

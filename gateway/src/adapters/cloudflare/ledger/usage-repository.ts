@@ -35,7 +35,7 @@ type Crossings = Record<string, number>;
 type Mark = { pct: number; at: number; crossed?: Crossings; window?: { id: number; crossed: Crossings } };
 type Marks = Partial<Record<LimitKey, Mark>>;
 type DailyEvent = Extract<GatewayEvent, { kind: 'usage.daily' }>;
-type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | 'measurements' | UsageMetric>;
+type DailyUsage = Pick<DailyEvent, 'day' | 'marks' | 'limitHits' | 'measurements' | 'activity' | UsageMetric>;
 type MeasurementPolicy = { plan: Plan; thresholds: number[]; observations: { key: LimitKey; limitValue: number; window: Window }[] };
 
 export class BudgetLimitFailure extends LedgerFailure {
@@ -122,6 +122,11 @@ export class SqliteUsage {
       this.sql.exec('INSERT INTO usage_measurement_reservations (id, policy) VALUES (?, ?)', resId, JSON.stringify(policy));
     }
     return { resId, estimate: { ...estimate } };
+  }
+
+  recordForeground(day: string, plan: Plan, country: string | null) {
+    this.ensureDay(day);
+    this.sql.exec('INSERT INTO foreground_activity(day, country, plan) VALUES (?,?,?) ON CONFLICT(day) DO NOTHING', day, country, plan);
   }
 
   recordHit(day: string, key: LimitKey) {
@@ -255,7 +260,9 @@ export class SqliteUsage {
     const measurements = this.sql.exec<{ limit_key: NonNullable<DailyEvent['measurements']>[number]['limitKey']; plan: Plan; configured: string; reached: string }>(
       'SELECT limit_key, plan, configured, reached FROM usage_measurement_samples WHERE day = ? ORDER BY limit_key, plan', day
     ).toArray().map(row => ({ limitKey: row.limit_key, plan: row.plan, configured: JSON.parse(row.configured) as number[], reached: JSON.parse(row.reached) as number[] }));
-    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'], ...(measurements.length ? { measurements } : {}) };
+    const activity = this.sql.exec<{ country: string | null; plan: Plan }>(
+      'SELECT country, plan FROM foreground_activity WHERE day=?', day).toArray()[0];
+    return { ...usage, marks: Object.fromEntries(summary), limitHits: JSON.parse(limit_hits) as DailyEvent['limitHits'], ...(measurements.length ? { measurements } : {}), ...(activity ? { activity } : {}) };
   }
 
   view(now: number, pending: ReadonlyMap<string, UsageDeltas>) {
