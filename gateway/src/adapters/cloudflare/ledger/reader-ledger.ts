@@ -18,6 +18,7 @@ import { BudgetLimitFailure, SqliteUsage } from './usage-repository';
 import { SqliteProtection } from './protection-repository';
 import { LedgerAlarm } from './alarm';
 import { QueueEventSink } from '../queue/producer';
+import { devEventSink, type DevEventEnv } from '../../google/dev-event-sink';
 import { AccountDeletion, deletionProvider, refreshAppDataGrant, type ProviderEnv } from './deletion';
 import { exportLedger, readSummary } from './reader-admin';
 import type { AdminDelivery, ReaderCommand } from '../../../core/account-admin';
@@ -55,7 +56,7 @@ type Session = {
 
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
 
-type ReaderLedgerEnv = ProviderEnv & { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent>;
+type ReaderLedgerEnv = ProviderEnv & DevEventEnv & { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent>;
   READING_SYNC_POC_READER_KEY?: string; READING_CONTENT_KEY_v1?: string };
 
 export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
@@ -73,10 +74,11 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     provider: () => deletionProvider(this.env),
   });
   private readonly checkpoint = this.buildReadingCheckpoint();
-  private readonly maintenance = this.env.CP_INBOX && new LedgerAlarm({
+  private readonly eventSink = this.env.CP_INBOX ? new QueueEventSink(this.env.CP_INBOX) : devEventSink(this.env);
+  private readonly maintenance = this.eventSink && new LedgerAlarm({
     storage: this.ctx.storage,
     usage: this.usage,
-    sink: new QueueEventSink(this.env.CP_INBOX),
+    sink: this.eventSink,
     account: () => this.account(),
     eventId: now => this.eventId(now),
     flushFree: () => this.usage.recordFree(this.freeRequests),
