@@ -165,6 +165,59 @@ paths:
           description: Account unavailable
         '503':
           description: Gateway unavailable
+  /admin/customers/{id}/access:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: readAdminAccountAccess
+      summary: Read the owner's manual access restriction and delivery status
+      responses:
+        '200': &accessResult
+          description: Current access restriction
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, operationId, blocked, confirmed]
+                properties:
+                  revision: {type: integer, minimum: 0}
+                  operationId: {type: [string, 'null'], format: uuid}
+                  blocked: {type: boolean}
+                  confirmed: {type: boolean}
+        '202': *accessResult
+        '403':
+          description: Requires owner
+        '404':
+          description: Account unavailable
+    put:
+      operationId: changeAdminAccountAccess
+      summary: Request or retry an audited access restriction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [operationId, expectedRevision, blocked, reason]
+              properties:
+                operationId: {type: string, format: uuid}
+                expectedRevision: {type: integer, minimum: 0}
+                blocked: {type: boolean}
+                reason: {type: string, minLength: 1, maxLength: 500}
+      responses:
+        '200': *accessResult
+        '202': *accessResult
+        '400':
+          description: Invalid input
+        '403':
+          description: Requires owner
+        '404':
+          description: Account unavailable
+        '409':
+          description: Earlier command pending or revision changed
   /admin/customer-subscriptions:
     get:
       operationId: listAdminCustomerSubscriptions

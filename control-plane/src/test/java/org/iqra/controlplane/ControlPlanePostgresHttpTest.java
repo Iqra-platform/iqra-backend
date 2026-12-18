@@ -994,6 +994,39 @@ class ControlPlanePostgresHttpTest {
     }
 
     @Test
+    void accountAccessRetriesTheSameRevisionAndAuditsOnlyOnce() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada06";
+        String rk = "e".repeat(22);
+        assertEquals(200, send(create(540, account, rk, "access@example.com")).getStatusCode().value());
+        when(access.decode("access-owner")).thenReturn(Jwt.withTokenValue("access-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Cf-Access-Jwt-Assertion", "access-owner");
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> failed = mock(java.net.http.HttpResponse.class);
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> applied = mock(java.net.http.HttpResponse.class);
+        when(failed.statusCode()).thenReturn(503);
+        when(applied.statusCode()).thenReturn(204);
+        when(gateway.send(eq("PUT"), eq("/internal/readers/" + rk + "/access"), any(byte[].class))).thenReturn(failed, applied);
+        String path = "/admin/customers/" + account + "/access";
+        var change = json.createObjectNode().put("expectedRevision", 0).put("operationId", UUID.randomUUID().toString())
+                .put("blocked", true).put("reason", "Synthetic review");
+        var pending = http.exchange(path, HttpMethod.PUT, new HttpEntity<>(change, headers), JsonNode.class);
+        assertEquals(202, pending.getStatusCode().value());
+        assertFalse(body(pending).path("confirmed").asBoolean());
+        var competing = change.deepCopy().put("operationId", UUID.randomUUID().toString()).put("blocked", false);
+        assertEquals(409, http.exchange(path, HttpMethod.PUT, new HttpEntity<>(competing, headers), JsonNode.class).getStatusCode().value());
+        var confirmed = body(http.exchange(path, HttpMethod.PUT, new HttpEntity<>(change, headers), JsonNode.class));
+        assertTrue(confirmed.path("confirmed").asBoolean());
+        assertTrue(confirmed.path("blocked").asBoolean());
+        assertEquals(1, confirmed.path("revision").asInt());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='customer.access.request' AND target_id=?", account));
+        assertEquals(confirmed, body(http.exchange(path, HttpMethod.PUT, new HttpEntity<>(change, headers), JsonNode.class)));
+    }
+
+    @Test
     void readerCouponRedemptionRetriesDurableDeliveryWithoutASecondGrant() throws Exception {
         String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada05";
         String rk = "c".repeat(22);

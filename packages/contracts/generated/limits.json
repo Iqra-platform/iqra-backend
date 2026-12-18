@@ -280,6 +280,66 @@
       "subscriber": 100000000
     }
   },
+  "usage.overage.drive.unitsPerDay": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 0,
+    "max": 100,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
+  "usage.overage.sync.writes.perDay": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 0,
+    "max": 100,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
+  "usage.overage.books.down.bytesPerDay": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 0,
+    "max": 100,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
+  "usage.overage.books.down.bytesPer7Days": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 0,
+    "max": 100,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
+  "usage.overage.books.up.bytesPerDay": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 0,
+    "max": 100,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
+  "usage.overage.calendar.callsPerDay": {
+    "type": "integer",
+    "unit": "percent",
+    "min": 0,
+    "max": 100,
+    "defaults": {
+      "free": 0,
+      "subscriber": 0
+    }
+  },
   "usage.thresholds": {
     "type": "integer[]",
     "unit": "percent",

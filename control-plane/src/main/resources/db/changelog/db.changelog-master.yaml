@@ -48,5 +48,8 @@ databaseChangeLog:
       file: 014-settled-threshold-measurements.sql
       relativeToChangelogFile: true
   - include:
+      file: 015-admin-account-access.sql
+      relativeToChangelogFile: true
+  - include:
       file: 016-foreground-activity.sql
       relativeToChangelogFile: true
