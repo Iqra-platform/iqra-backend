@@ -67,6 +67,59 @@ it('retries on upstream failure and incomplete acknowledgement', async () => {
   }
 });
 
+it('signs late redeliveries afresh and acknowledges a duplicate after the receiver recovers', async () => {
+  const hour = 3_600_000;
+  const minute = 60_000;
+  const first = batch();
+  const applied = new Map<string, GatewayEvent>();
+  const arrivals: GatewayEvent[][] = [];
+  const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const encoder = new TextEncoder();
+  const attempts = [
+    { time: now, unavailable: true, loseReply: false },
+    { time: now + 6 * hour - minute, unavailable: true, loseReply: false },
+    { time: now + 6 * hour, unavailable: false, loseReply: true },
+    { time: now + 6 * hour + minute, unavailable: false, loseReply: false },
+  ];
+  const received: { keyId: string | null; signature: string | null; expected: string }[] = [];
+
+  for (const [index, attempt] of attempts.entries()) {
+    // Supply explicit deliveries. The fake does not implement Cloudflare scheduling or retention.
+    const pending = index === 0 ? first : batch();
+    const request = vi.fn<typeof fetch>(async (url, options) => {
+      const outgoing = new Request(url, options);
+      const raw = await outgoing.arrayBuffer();
+      const { messages } = JSON.parse(new TextDecoder().decode(raw)) as { messages: GatewayEvent[] };
+      arrivals.push(messages);
+      const timestamp = String(attempt.time / 1000);
+      const bodyHash = hex(await crypto.subtle.digest('SHA-256', raw));
+      const mac = hex(await crypto.subtle.sign('HMAC', key, encoder.encode([timestamp, 'POST', '/internal/ingest', bodyHash].join('\n'))));
+      received.push({ keyId: outgoing.headers.get('Iqra-Key-Id'), signature: outgoing.headers.get('Iqra-Signature'),
+        expected: `t=${timestamp},v1=${mac}` });
+      if (attempt.unavailable) return new Response(null, { status: 503 });
+      let accepted = 0;
+      for (const message of messages) {
+        if (!applied.has(message.id)) {
+          accepted++;
+          applied.set(message.id, message);
+        }
+      }
+      if (attempt.loseReply) throw new Error('Synthetic response loss after ingest');
+      return Response.json({ accepted, duplicates: messages.length - accepted });
+    });
+    await forwardEvents(pending, config, request, attempt.time);
+    expect(request).toHaveBeenCalledOnce();
+    expect(pending.ackAll).toHaveBeenCalledTimes(index === attempts.length - 1 ? 1 : 0);
+    expect(pending.retryAll).toHaveBeenCalledTimes(index === attempts.length - 1 ? 0 : 1);
+    expect(applied.size).toBe(attempt.unavailable ? 0 : first.messages.length);
+  }
+
+  expect(arrivals).toEqual(attempts.map(() => first.messages.map(message => message.body)));
+  expect([...applied.values()]).toEqual(first.messages.map(message => message.body));
+  expect(received).toEqual(received.map(({ expected }) => ({ keyId: 'v1', signature: expected, expected })));
+  expect(new Set(received.map(attempt => attempt.signature)).size).toBe(attempts.length);
+});
+
 it('acknowledges valid siblings of a partial ingest and retries only invalid messages', async () => {
   const pending = batch();
   const request = vi.fn<typeof fetch>().mockResolvedValue(

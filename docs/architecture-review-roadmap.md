@@ -4,6 +4,8 @@ This review follows the [backend implementation plan](https://github.com/Iqra-pl
 
 Track the account-generation decision in [#31](https://github.com/Iqra-platform/iqra-backend/issues/31) and the post-POC rollout gates in [#32](https://github.com/Iqra-platform/iqra-backend/issues/32).
 
+The [E8.2 handoff](work-in-progress/44-e8-2-queue-recovery/README.md) records local Queue and recovery evidence and orders the remaining integration decisions.
+
 | Finding | Assessment | Evidence or acceptance in the existing roadmap |
 | --- | --- | --- |
 | Single mutation path, legacy shards, and unrelated records | Architectural decision before E3.1 integration | The reading design already fences legacy writers after adoption and assigns publication of mixed shards to one coordinator. E3.1 and E5.3 must prove each record has one writer per account and that supported old clients cannot overwrite journal-backed data. Identify the cutover mechanism in the E3.1 handoff. |
