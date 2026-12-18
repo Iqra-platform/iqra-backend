@@ -1112,6 +1112,16 @@ export interface operations {
                             bookUploadBytes?: number;
                             bookDownloadBytes?: number;
                             driveUnits?: number;
+                            settledThresholds?: {
+                                limitKey: string;
+                                threshold: number;
+                                observedAccounts: number;
+                                reachedAccounts: number;
+                                subscriberObserved: number;
+                                subscriberReached: number;
+                                freeObserved: number;
+                                freeReached: number;
+                            }[];
                             observedDenials: {
                                 limitKey: string;
                                 window: string;
@@ -1189,6 +1199,16 @@ export interface operations {
                             bookUploadBytes?: number;
                             bookDownloadBytes?: number;
                             driveUnits?: number;
+                            settledThresholds?: {
+                                limitKey: string;
+                                threshold: number;
+                                observedAccounts: number;
+                                reachedAccounts: number;
+                                subscriberObserved: number;
+                                subscriberReached: number;
+                                freeObserved: number;
+                                freeReached: number;
+                            }[];
                             observedDenials: {
                                 limitKey: string;
                                 window: string;

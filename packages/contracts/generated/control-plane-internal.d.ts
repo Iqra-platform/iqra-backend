@@ -313,6 +313,14 @@ export interface components {
             limitHits: {
                 [key: string]: number;
             };
+            measurements?: {
+                /** @enum {string} */
+                limitKey: "drive.unitsPerDay" | "sync.writes.perDay" | "sync.writes.perMinute" | "books.down.bytesPerDay" | "books.down.bytesPer7Days" | "books.restore.bytesPer30Days" | "books.up.bytesPerDay" | "calendar.callsPerDay";
+                /** @enum {string} */
+                plan: "free" | "subscriber";
+                configured: number[];
+                reached: number[];
+            }[];
         };
         /** governor.daily */
         "governor.daily.schema": {

@@ -287,7 +287,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
           const reservation = this.ctx.storage.transactionSync(() => {
             try {
               return this.usage.reserve({ kind: 'reading.checkpoint', estimate }, installId, now,
-                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : []);
+                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : [], current.plan);
             } catch (error) {
               if (!(error instanceof BudgetLimitFailure)) throw error;
               this.recordBudgetHit(current, error.observation, 'reading.checkpoint', now, settings);
@@ -512,7 +512,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const result = this.usageCommand<LedgerReply<Reservation>>(() => {
       try {
         const reservation = this.usage.reserve(op, ctx.installId, now, key => this.budgetLimit(account, key, now, settings),
-          Array.isArray(thresholds) ? thresholds : []);
+          Array.isArray(thresholds) ? thresholds : [], account.plan);
         return { ok: true, data: reservation };
       } catch (error) {
         if (!(error instanceof BudgetLimitFailure)) throw error;
