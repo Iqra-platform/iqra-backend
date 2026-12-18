@@ -3,6 +3,7 @@ import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger
 import { maxSupportBytes, supportAction, supportMethods, type supportClient } from './support';
 import { handleSyncShards, syncShardMethods, type SyncShardsDrive, type SyncShardsLedger } from './sync-shards';
 import { booksMethods, handleBooks, type BooksDrive, type BooksLedger } from './books';
+import { calendarMethods, handleCalendar, type CalendarDrive, type CalendarLedger } from './calendar';
 import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
@@ -41,6 +42,7 @@ type Dependencies = {
   webOrigins: ReadonlySet<string>;
   syncShards?: { ledger: SyncShardsLedger; drive: SyncShardsDrive };
   books?: { ledger: BooksLedger; drive: BooksDrive };
+  calendar?: { ledger: CalendarLedger; drive: CalendarDrive };
   reading?: (identity: SessionIdentity, input: {
     kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
   }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
@@ -58,9 +60,10 @@ export class AuthHttp {
     const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const shardMethods = this.deps.syncShards ? syncShardMethods(path) : null;
     const bookRouteMethods = this.deps.books ? booksMethods(path) : null;
+    const calendarRouteMethods = this.deps.calendar ? calendarMethods(path) : null;
     const append = path === '/v1/sync/changes' && this.deps.appendReading;
     const standard = sessionMethod(path);
-    const methods = shardMethods ?? bookRouteMethods ?? (append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : []);
+    const methods = shardMethods ?? bookRouteMethods ?? calendarRouteMethods ?? (append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : []);
     const method = request.method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
@@ -104,7 +107,7 @@ export class AuthHttp {
         if (native !== 'android' || origin || !assertion || assertion.length > 8192
           || !this.deps.verifyNativeAccess || !await this.deps.verifyNativeAccess(assertion)) throw forbidden();
         if (path !== '/v1/auth/google' && path !== '/v1/auth/refresh' && path !== '/v1/auth/signout'
-          && path !== '/v1/me' && !shardMethods && !bookRouteMethods && !supportMethods(path).length) throw forbidden();
+          && path !== '/v1/me' && !shardMethods && !bookRouteMethods && !calendarRouteMethods && !supportMethods(path).length) throw forbidden();
       }
 
       if (path === '/v1/auth/google') return await this.signIn(request, data, headers);
@@ -153,6 +156,13 @@ export class AuthHttp {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
         const response = await handleBooks(
           request, path, url, identity, requestId, headers, this.deps.books.ledger, this.deps.books.drive,
+        );
+        if (response) return response;
+      }
+      if (calendarRouteMethods && this.deps.calendar) {
+        if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
+        const response = await handleCalendar(
+          request, path, url, identity, requestId, headers, this.deps.calendar.ledger, this.deps.calendar.drive,
         );
         if (response) return response;
       }
