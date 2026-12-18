@@ -94,7 +94,7 @@ export class AuthHttp {
       if (route && this.deps.support && this.deps.ledger.authorizeSupport) {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
         const retryAt = await this.deps.ledger.authorizeSupport(
-          identity.rk, identity, method !== 'GET' && (route.action === 'read-inbox' || route.action === 'set-preferences' ? 'inbox' : 'ticket'),
+          identity.rk, identity, method !== 'GET' && (route.action === 'redeem-coupon' ? 'coupon' : route.action === 'read-inbox' || route.action === 'set-preferences' ? 'inbox' : 'ticket'),
         );
         if (retryAt !== null) {
           headers.set('Retry-After', String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))));
@@ -275,6 +275,12 @@ async function readJson(request: Request, maxBytes = 8192): Promise<Record<strin
 }
 
 async function readSupport(request: Request, route: NonNullable<ReturnType<typeof supportAction>>) {
+  if (route.action === 'redeem-coupon') {
+    const input = await readJson(request, 1024);
+    if (Object.keys(input).length !== 1 || typeof input.code !== 'string'
+      || !/^[A-Za-z0-9-]{3,64}$/.test(input.code.trim())) throw badRequest();
+    return { code: input.code.trim() };
+  }
   if (route.action === 'detail') return { id: route.id };
   if (route.action === 'preferences') return {};
   if (route.action === 'set-preferences') {

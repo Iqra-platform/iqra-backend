@@ -218,3 +218,40 @@ it('authenticates admin requests, applies typed updates and exports the contract
   expect((await request('/sessions/revoke', 'POST')).status).toBe(204);
   if (fresh.ok) expect(await stub.me({ ...reference, sid: fresh.data.sid })).toMatchObject({ ok: true });
 });
+
+it('fences entitlement revisions, account generations and legacy writes across eviction', async () => {
+  const rk = 'z'.repeat(22);
+  const { stub } = await fixture(rk);
+  const secret = base64url.encode(new Uint8Array(32).fill(17));
+  const config = { READER_LEDGER: env.READER_LEDGER, CP_HMAC_KEY_v1: secret };
+  const url = 'https://gateway.example.test/internal/readers/' + rk;
+  const key = await serviceKey(secret, 'sign');
+  const request = async (suffix: string, body: unknown) => {
+    const text = JSON.stringify(body);
+    const stamp = String(Math.floor(Date.now() / 1000));
+    const { bytes } = await canonicalServiceRequest(stamp, 'PUT', new URL(url + suffix).pathname, new TextEncoder().encode(text));
+    const signature = toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, bytes)));
+    return worker.fetch(new Request(url + suffix, { method: 'PUT', body: text,
+      headers: { 'Iqra-Signature': 't=' + stamp + ',v1=' + signature, 'Iqra-Key-Id': 'v1', 'Content-Type': 'application/json' },
+    }), config);
+  };
+  const active = { accountId, revision: 2, plan: 'subscriber', until: Date.now() + 60_000 };
+  expect((await worker.fetch(new Request(url + '/entitlement', { method: 'PUT', body: JSON.stringify(active) }), config)).status).toBe(401);
+  expect((await request('/entitlement', { ...active, accountId: '12345678-1234-4123-8123-123456789abd' })).status).toBe(404);
+  expect((await request('/entitlement', { ...active, revision: 1.5 })).status).toBe(400);
+  expect((await request('/entitlement', active)).status).toBe(204);
+  expect(await stub.summary()).toMatchObject({ plan: 'subscriber' });
+  expect(await stub.customerUsage(accountId)).toMatchObject({ accountId, asOf: expect.any(Number) });
+  expect(await stub.customerUsage('12345678-1234-4123-8123-123456789abd')).toBeNull();
+  await evictDurableObject(stub);
+  expect((await request('/entitlement', active)).status).toBe(204);
+  expect((await request('/entitlement', { ...active, revision: 1, plan: 'free', until: null })).status).toBe(409);
+  expect((await request('/entitlement', { ...active, plan: 'free', until: null })).status).toBe(409);
+  expect((await request('/plan', { plan: 'free', until: null })).status).toBe(409);
+  expect(await stub.summary()).toMatchObject({ plan: 'subscriber' });
+  expect((await request('/entitlement', { ...active, revision: 3, until: Date.now() - 1 })).status).toBe(204);
+  expect(await stub.summary()).toMatchObject({ plan: 'free' });
+  expect((await request('/entitlement', active)).status).toBe(409);
+  expect((await request('/entitlement', { ...active, revision: 4 })).status).toBe(204);
+  expect(await stub.summary()).toMatchObject({ plan: 'subscriber' });
+});

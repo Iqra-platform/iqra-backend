@@ -10,6 +10,44 @@ servers:
 security:
 - readerJwt: []
 paths:
+  /me/coupons/redeem:
+    post:
+      operationId: redeemReaderCoupon
+      summary: Claim a coupon for the authenticated reader
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: {type: string, minLength: 3, maxLength: 64, writeOnly: true}
+      responses:
+        '200':
+          description: Idempotent claim and delivery status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grantId, expiresAt, status]
+                properties:
+                  grantId: {type: string, format: uuid}
+                  expiresAt: {type: string, format: date-time}
+                  status: {type: string, enum: [applied, pending, expired]}
+        '400':
+          description: Invalid code syntax
+        '401':
+          description: Reader session required
+        '404':
+          description: Feature unavailable
+        '409':
+          description: Coupon unavailable for the account
+        '429':
+          description: Attempt limit
+        '503':
+          description: Temporarily unavailable
   /auth/google:
     post:
       operationId: signIn

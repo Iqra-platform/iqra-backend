@@ -430,12 +430,12 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: reply.data.session };
   }
 
-  authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox'): LedgerReply<number | null> {
+  authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox' | 'coupon'): LedgerReply<number | null> {
     const now = Date.now();
     if (!this.authorized(reference, now)) return fail('session_revoked');
     if (!mutation) return { ok: true, data: null };
     const window = now - now % minuteMs;
-    const key = mutation === 'inbox' ? 'support-inbox-attempt-window' : 'support-attempt-window';
+    const key = mutation === 'coupon' ? 'coupon-attempt-window' : mutation === 'inbox' ? 'support-inbox-attempt-window' : 'support-attempt-window';
     const stored = this.ctx.storage.kv.get<{ window: number; count: number }>(key);
     const count = stored?.window === window ? stored.count : 0;
     if (count >= 20) return { ok: true, data: window + minuteMs };
@@ -655,14 +655,36 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       const now = Date.now();
       const account = this.account();
       if (!account || account.state === 'deleting' || (delivery.signedAt + 1) * 1000 <= account.created_at) return fail('not_found');
+      if (command.kind === 'entitlement' && command.accountId !== account.account_id) return fail('not_found');
       this.sql.exec('DELETE FROM admin_deliveries WHERE expires_at < ?', delivery.now);
-      if (this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
+      if (command.kind === 'plan') {
+        const managed = this.sql.exec<{ revision: number }>('SELECT revision FROM entitlement_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+        // A managed account never acknowledges an unversioned plan change.
+        if (managed) return { ok: false, error: { code: 'conflict', rev: managed.revision } };
+      }
+      if (command.kind !== 'entitlement' && this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
         return { ok: true, data: { accountId: account.account_id } };
       }
       switch (command.kind) {
         case 'plan':
           this.sql.exec('UPDATE account SET plan=?, plan_until=? WHERE id=1', command.plan, command.until);
           break;
+        case 'entitlement': {
+          const previous = this.sql.exec<{ revision: number; plan: Plan; plan_until: number | null }>(
+            'SELECT revision, plan, plan_until FROM entitlement_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+          if (previous && command.revision <= previous.revision) {
+            if (command.revision === previous.revision && command.plan === previous.plan && command.until === previous.plan_until) {
+              return { ok: true, data: { accountId: account.account_id } };
+            }
+            return { ok: false, error: { code: 'conflict', rev: previous.revision } };
+          }
+          this.sql.exec(`
+            INSERT INTO entitlement_snapshot(account_id, revision, plan, plan_until) VALUES (?,?,?,?)
+            ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision, plan=excluded.plan, plan_until=excluded.plan_until
+          `, account.account_id, command.revision, command.plan, command.until);
+          this.sql.exec('UPDATE account SET plan=?, plan_until=? WHERE id=1', command.plan, command.until);
+          break;
+        }
         case 'limits':
           for (const [key, value] of Object.entries(command.overrides)) {
             this.sql.exec(`INSERT INTO overrides (key,value,reason,set_by,set_at,expires_at) VALUES (?,?,?,'control-plane',?,NULL)
@@ -691,6 +713,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.maintenance?.schedule();
       return { ok: true, data: { accountId: account.account_id } };
     });
+  }
+
+  customerUsage(accountId: string) {
+    const account = this.account();
+    if (!account || account.account_id !== accountId || account.state === 'deleting') return null;
+    const now = Date.now();
+    const usage = this.usage.view(now, this.freeRequests);
+    return { accountId, asOf: now, today: usage.today, week: usage.week, month: usage.month };
   }
 
   summary() {
