@@ -287,7 +287,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
           const reservation = this.ctx.storage.transactionSync(() => {
             try {
               return this.usage.reserve({ kind: 'reading.checkpoint', estimate }, installId, now,
-                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : []);
+                limit => this.budgetLimit(current, limit, now, settings), Array.isArray(thresholds) ? thresholds : [], current.plan, key => this.nominalBudgetLimit(current, key, now, settings));
             } catch (error) {
               if (!(error instanceof BudgetLimitFailure)) throw error;
               this.recordBudgetHit(current, error.observation, 'reading.checkpoint', now, settings);
@@ -512,7 +512,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const result = this.usageCommand<LedgerReply<Reservation>>(() => {
       try {
         const reservation = this.usage.reserve(op, ctx.installId, now, key => this.budgetLimit(account, key, now, settings),
-          Array.isArray(thresholds) ? thresholds : []);
+          Array.isArray(thresholds) ? thresholds : [], account.plan, key => this.nominalBudgetLimit(account, key, now, settings));
         return { ok: true, data: reservation };
       } catch (error) {
         if (!(error instanceof BudgetLimitFailure)) throw error;
@@ -574,9 +574,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       key => this.numericLimit(account.plan, key, now, settings));
   }
 
-  private budgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
+  private nominalBudgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
     const normal = this.numericLimit(account.plan, key, now, settings);
-    if (account.state === 'throttled') return Math.floor(normal / 2);
+    return account.state === 'throttled' ? Math.floor(normal / 2) : normal;
+  }
+
+  private budgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
+    const normal = this.nominalBudgetLimit(account, key, now, settings);
+    if (account.state === 'throttled') return normal;
     const overage = ('usage.overage.' + key) as LimitKey;
     if (!Object.hasOwn(limits, overage)) return normal;
     const definition = limits[key];

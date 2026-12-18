@@ -835,6 +835,10 @@ class ControlPlanePostgresHttpTest {
         long eventAt = from.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
         var first = daily(501, account, key).put("day", from.toString());
         var second = daily(502, account, key).put("day", through.toString());
+        first.putArray("measurements").addObject().put("limitKey", "books.up.bytesPerDay").put("plan", "free")
+                .putArray("configured").add(25).add(90);
+        ((ObjectNode) first.path("measurements").get(0)).putArray("reached").add(25);
+        second.set("measurements", first.path("measurements").deepCopy());
         var denied = event(503, "limit.hit", account, key).put("at", eventAt)
                 .put("limit", "books.up.bytesPerDay").put("window", "day")
                 .put("value", 70).put("limitValue", 100).put("op", "book.upload");
@@ -859,6 +863,12 @@ class ControlPlanePostgresHttpTest {
         assertEquals(2, row.path("deniedOperations").asInt());
         assertEquals(1, row.path("deniedAccounts").asInt());
         assertFalse(row.has("reachedThreshold"));
+        var thresholds = refreshed.path("metrics").path("settledThresholds");
+        assertEquals(2, thresholds.size());
+        assertEquals(25, thresholds.get(0).path("threshold").asInt());
+        assertEquals(1, thresholds.get(0).path("reachedAccounts").asInt());
+        assertEquals(1, thresholds.get(1).path("observedAccounts").asInt());
+        assertEquals(0, thresholds.get(1).path("reachedAccounts").asInt());
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)));
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class)));
     }
@@ -972,6 +982,39 @@ class ControlPlanePostgresHttpTest {
         assertEquals("fixture-order", details.path("attempts").get(0).path("providerOrderRef").asText());
         assertEquals(2, details.path("effects").size());
         assertFalse(details.toString().contains("payloadDigest"));
+    }
+
+    @Test
+    void accountAccessRetriesTheSameRevisionAndAuditsOnlyOnce() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada06";
+        String rk = "e".repeat(22);
+        assertEquals(200, send(create(540, account, rk, "access@example.com")).getStatusCode().value());
+        when(access.decode("access-owner")).thenReturn(Jwt.withTokenValue("access-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("Cf-Access-Jwt-Assertion", "access-owner");
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> failed = mock(java.net.http.HttpResponse.class);
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> applied = mock(java.net.http.HttpResponse.class);
+        when(failed.statusCode()).thenReturn(503);
+        when(applied.statusCode()).thenReturn(204);
+        when(gateway.send(eq("PUT"), eq("/internal/readers/" + rk + "/access"), any(byte[].class))).thenReturn(failed, applied);
+        String path = "/admin/customers/" + account + "/access";
+        var change = json.createObjectNode().put("expectedRevision", 0).put("operationId", UUID.randomUUID().toString())
+                .put("blocked", true).put("reason", "Synthetic review");
+        var pending = http.exchange(path, HttpMethod.PUT, new HttpEntity<>(change, headers), JsonNode.class);
+        assertEquals(202, pending.getStatusCode().value());
+        assertFalse(body(pending).path("confirmed").asBoolean());
+        var competing = change.deepCopy().put("operationId", UUID.randomUUID().toString()).put("blocked", false);
+        assertEquals(409, http.exchange(path, HttpMethod.PUT, new HttpEntity<>(competing, headers), JsonNode.class).getStatusCode().value());
+        var confirmed = body(http.exchange(path, HttpMethod.PUT, new HttpEntity<>(change, headers), JsonNode.class));
+        assertTrue(confirmed.path("confirmed").asBoolean());
+        assertTrue(confirmed.path("blocked").asBoolean());
+        assertEquals(1, confirmed.path("revision").asInt());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='customer.access.request' AND target_id=?", account));
+        assertEquals(confirmed, body(http.exchange(path, HttpMethod.PUT, new HttpEntity<>(change, headers), JsonNode.class)));
     }
 
     @Test

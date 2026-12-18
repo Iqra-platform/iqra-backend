@@ -134,22 +134,22 @@ class EventIngest {
         db.update("""
                 INSERT INTO iqra.reader_usage_daily AS usage (account_id, day, event_id, plan_code,
                     sync_checks, sync_writes, sync_reads, sync_conflicts, other_requests, drive_units, down_count,
-                    down_bytes, restore_bytes, up_count, up_bytes, calendar_calls, shard_bytes_up, limit_hits, max_pct)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb)
+                    down_bytes, restore_bytes, up_count, up_bytes, calendar_calls, shard_bytes_up, limit_hits, max_pct, measurements)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb)
                 ON CONFLICT (account_id, day) DO UPDATE SET
                     event_id=excluded.event_id, plan_code=excluded.plan_code, sync_checks=excluded.sync_checks,
                     sync_writes=excluded.sync_writes, sync_reads=excluded.sync_reads, sync_conflicts=excluded.sync_conflicts,
                     other_requests=excluded.other_requests, drive_units=excluded.drive_units, down_count=excluded.down_count,
                     down_bytes=excluded.down_bytes, restore_bytes=excluded.restore_bytes, up_count=excluded.up_count,
                     up_bytes=excluded.up_bytes, calendar_calls=excluded.calendar_calls, shard_bytes_up=excluded.shard_bytes_up,
-                    limit_hits=excluded.limit_hits, max_pct=excluded.max_pct
+                    limit_hits=excluded.limit_hits, max_pct=excluded.max_pct, measurements=excluded.measurements
                 WHERE excluded.event_id COLLATE "C" > usage.event_id COLLATE "C"
                 """, account, day, event.id(), d.path("plan").asText(), d.path("syncChecks").asInt(),
                 d.path("syncWrites").asInt(), d.path("syncReads").asInt(), d.path("syncConflicts").asInt(),
                 d.path("otherRequests").asInt(), d.path("driveUnits").asInt(), d.path("downCount").asInt(),
                 d.path("downBytes").asLong(), d.path("restoreBytes").asLong(), d.path("upCount").asInt(),
                 d.path("upBytes").asLong(), d.path("calendarCalls").asInt(), d.path("shardBytesUp").asLong(),
-                d.path("limitHits").toString(), d.path("marks").toString());
+                d.path("limitHits").toString(), d.path("marks").toString(), d.has("measurements") ? d.path("measurements").toString() : null);
     }
 
     private void governor(EventBatch.Event event) {

@@ -303,6 +303,20 @@ paths:
                       bookUploadBytes: {type: number}
                       bookDownloadBytes: {type: number}
                       driveUnits: {type: number}
+                      settledThresholds:
+                        type: array
+                        items:
+                          type: object
+                          required: [limitKey, threshold, observedAccounts, reachedAccounts, subscriberObserved, subscriberReached, freeObserved, freeReached]
+                          properties:
+                            limitKey: {type: string}
+                            threshold: {type: integer, minimum: 1, maximum: 100}
+                            observedAccounts: {type: integer}
+                            reachedAccounts: {type: integer}
+                            subscriberObserved: {type: integer}
+                            subscriberReached: {type: integer}
+                            freeObserved: {type: integer}
+                            freeReached: {type: integer}
                       observedDenials:
                         type: array
                         items:
