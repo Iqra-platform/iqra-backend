@@ -719,6 +719,19 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: undefined };
   }
 
+  getBooksFolder(reference: SessionReference): LedgerReply<string | null> {
+    if (!this.authorized(reference, Date.now())) return fail('session_revoked');
+    const row = this.sql.exec<{ books_folder_id: string | null }>('SELECT books_folder_id FROM account WHERE id = 1').toArray()[0];
+    return { ok: true, data: row?.books_folder_id ?? null };
+  }
+
+  setBooksFolder(reference: SessionReference, folderId: string): LedgerReply<void> {
+    if (!this.authorized(reference, Date.now())) return fail('session_revoked');
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(folderId)) return fail('bad_request');
+    this.sql.exec('UPDATE account SET books_folder_id = ? WHERE id = 1', folderId);
+    return { ok: true, data: undefined };
+  }
+
   private recordBudgetHit(account: Account, observation: BudgetObservation, op: string, now: number, settings: ControlSnapshot) {
     const day = utcDay(now);
     this.usage.recordHit(day, observation.key);

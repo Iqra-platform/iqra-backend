@@ -5,10 +5,12 @@ import { AccessJwt } from '../adapters/crypto/access-jwt';
 import { WebCrypto } from '../adapters/crypto/web-crypto';
 import { GoogleOAuth } from '../adapters/google/oauth';
 import { GoogleSyncDrive } from '../adapters/google/sync-drive';
+import { GoogleBooksDrive } from '../adapters/google/books-drive';
 import { GoogleSignIn } from '../core/auth/google-sign-in';
 import { AuthHttp } from './auth';
 import { supportClient, type SupportEnv } from './support';
 import type { SyncShardsDrive, SyncShardsLedger } from './sync-shards';
+import type { BooksDrive, BooksLedger } from './books';
 import { LedgerFailure } from '../core/types';
 
 export type AuthEnv = SupportEnv & {
@@ -33,7 +35,11 @@ export type AuthEnv = SupportEnv & {
 export async function buildAuth(
   env: AuthEnv,
   googleFetch?: typeof fetch,
-  overrides?: { syncDrive?: SyncShardsDrive; accessToken?: SyncShardsLedger['googleAccessToken'] },
+  overrides?: {
+    syncDrive?: SyncShardsDrive;
+    booksDrive?: BooksDrive;
+    accessToken?: SyncShardsLedger['googleAccessToken'];
+  },
 ) {
   if (env.AUTH_ENABLED !== 'true') return null;
   const namespace = env.READER_LEDGER;
@@ -75,13 +81,14 @@ export async function buildAuth(
     env.AUTH_JWT_ISSUER === 'https://iqra-gateway-dev.ibrahim0diab.workers.dev'
     ? androidAccessVerifier(env.DEV_ANDROID_ACCESS_AUD) : undefined;
   const reader = env.READING_SYNC_POC_READER_KEY;
+  const googleAccessToken: SyncShardsLedger['googleAccessToken'] = overrides?.accessToken ?? (async (identity) => {
+    const reply = await namespace.getByName(identity.rk).googleAccessToken(identity);
+    if (!reply.ok) throw new LedgerFailure(reply.error);
+    return reply.data;
+  });
   const syncShards: { ledger: SyncShardsLedger; drive: SyncShardsDrive } = {
     ledger: {
-      googleAccessToken: overrides?.accessToken ?? (async (identity) => {
-        const reply = await namespace.getByName(identity.rk).googleAccessToken(identity);
-        if (!reply.ok) throw new LedgerFailure(reply.error);
-        return reply.data;
-      }),
+      googleAccessToken,
       getSyncState: async (identity, ctx) => {
         const reply = await namespace.getByName(identity.rk).getSyncState(identity, ctx);
         if (!reply.ok) throw new LedgerFailure(reply.error);
@@ -116,7 +123,24 @@ export async function buildAuth(
     },
     drive: overrides?.syncDrive ?? new GoogleSyncDrive(googleFetch),
   };
-  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, support: supportClient(env, Date.now, fetch, async (identity) => {
+  const books: { ledger: BooksLedger; drive: BooksDrive } = {
+    ledger: {
+      googleAccessToken,
+      getBooksFolder: async (identity) => {
+        const reply = await namespace.getByName(identity.rk).getBooksFolder(identity);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      setBooksFolder: async (identity, folderId) => {
+        const reply = await namespace.getByName(identity.rk).setBooksFolder(identity, folderId);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+      },
+      reserve: async (identity, ctx, op) => ledger.reserve(identity.rk, ctx, op),
+      commit: async (identity, ctx, resId, actual) => ledger.commit(identity.rk, ctx, resId, actual),
+    },
+    drive: overrides?.booksDrive ?? new GoogleBooksDrive(googleFetch),
+  };
+  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, books, support: supportClient(env, Date.now, fetch, async (identity) => {
       const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;

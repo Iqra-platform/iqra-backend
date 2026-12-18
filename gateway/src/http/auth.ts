@@ -2,6 +2,7 @@ import type { operations } from '@iqra/contracts/gateway-public';
 import type { SessionLedger, SessionResult } from '../adapters/cloudflare/ledger/session-ledger';
 import { maxSupportBytes, supportAction, supportMethods, type supportClient } from './support';
 import { handleSyncShards, syncShardMethods, type SyncShardsDrive, type SyncShardsLedger } from './sync-shards';
+import { booksMethods, handleBooks, type BooksDrive, type BooksLedger } from './books';
 import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
@@ -12,7 +13,7 @@ type SignInRequest = operations['signIn']['requestBody']['content']['application
 type RequestData = { origin: string | null; installId: string; appVersion: string };
 const refreshCookie = '__Host-iqra_rt';
 const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
-const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor', 'idempotency-key', 'if-match', 'if-none-match'];
+const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor', 'idempotency-key', 'if-match', 'if-none-match', 'range'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/me/activity', 'POST'], ['/v1/account', 'DELETE'],
@@ -39,6 +40,7 @@ type Dependencies = {
   verifyNativeAccess?: (assertion: string) => Promise<boolean>;
   webOrigins: ReadonlySet<string>;
   syncShards?: { ledger: SyncShardsLedger; drive: SyncShardsDrive };
+  books?: { ledger: BooksLedger; drive: BooksDrive };
   reading?: (identity: SessionIdentity, input: {
     kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
   }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
@@ -55,9 +57,10 @@ export class AuthHttp {
     const path = url.pathname;
     const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const shardMethods = this.deps.syncShards ? syncShardMethods(path) : null;
+    const bookRouteMethods = this.deps.books ? booksMethods(path) : null;
     const append = path === '/v1/sync/changes' && this.deps.appendReading;
     const standard = sessionMethod(path);
-    const methods = shardMethods ?? (append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : []);
+    const methods = shardMethods ?? bookRouteMethods ?? (append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : []);
     const method = request.method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
@@ -65,11 +68,13 @@ export class AuthHttp {
     if (origin && this.deps.webOrigins.has(origin)) {
       headers.set('Access-Control-Allow-Origin', origin);
       headers.set('Access-Control-Allow-Credentials', 'true');
-      headers.set('Access-Control-Expose-Headers', shardMethods
-        ? 'Iqra-Request-Id, ETag, X-Iqra-Sync-Revision, Retry-After'
-        : reading
-          ? 'Iqra-Request-Id, Iqra-Config-Version, X-Iqra-Need-Sync, X-Iqra-Sync-Revision, Retry-After'
-          : 'Iqra-Request-Id, Retry-After');
+      headers.set('Access-Control-Expose-Headers', bookRouteMethods
+        ? 'Iqra-Request-Id, Accept-Ranges, Content-Range, Content-Length, Retry-After'
+        : shardMethods
+          ? 'Iqra-Request-Id, ETag, X-Iqra-Sync-Revision, Retry-After'
+          : reading
+            ? 'Iqra-Request-Id, Iqra-Config-Version, X-Iqra-Need-Sync, X-Iqra-Sync-Revision, Retry-After'
+            : 'Iqra-Request-Id, Retry-After');
     }
 
     try {
@@ -99,7 +104,7 @@ export class AuthHttp {
         if (native !== 'android' || origin || !assertion || assertion.length > 8192
           || !this.deps.verifyNativeAccess || !await this.deps.verifyNativeAccess(assertion)) throw forbidden();
         if (path !== '/v1/auth/google' && path !== '/v1/auth/refresh' && path !== '/v1/auth/signout'
-          && path !== '/v1/me' && !shardMethods && !supportMethods(path).length) throw forbidden();
+          && path !== '/v1/me' && !shardMethods && !bookRouteMethods && !supportMethods(path).length) throw forbidden();
       }
 
       if (path === '/v1/auth/google') return await this.signIn(request, data, headers);
@@ -141,6 +146,13 @@ export class AuthHttp {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
         const response = await handleSyncShards(
           request, path, identity, requestId, headers, this.deps.syncShards.ledger, this.deps.syncShards.drive,
+        );
+        if (response) return response;
+      }
+      if (bookRouteMethods && this.deps.books) {
+        if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
+        const response = await handleBooks(
+          request, path, url, identity, requestId, headers, this.deps.books.ledger, this.deps.books.drive,
         );
         if (response) return response;
       }
