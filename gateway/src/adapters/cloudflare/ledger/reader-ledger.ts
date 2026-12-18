@@ -31,6 +31,10 @@ import { migrateReadingJournal } from './reading-schema';
 import { CheckpointAlarm } from './checkpoint-alarm';
 import { EncryptedCheckpointFile } from './checkpoint-file';
 import { GoogleCheckpointDrive } from '../../google/checkpoint-drive';
+import { GoogleOAuth } from '../../google/oauth';
+import { SqliteShards, type ShardStateView } from './shard-repository';
+import type { ListedShard } from '../../google/sync-drive';
+import { isValidShardName } from '../../../core/shards';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -66,6 +70,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly recent = new Map<string, Retry>();
   private readonly settings = cachedControl(this.env.CONTROL);
   private readonly usage = new SqliteUsage(this.sql);
+  private readonly shards = new SqliteShards(this.ctx.storage);
+  private readonly shardLeases = new Map<string, { leaseId: string; resId: string; currentRev: number; expiresAt: number }>();
   private readonly protection = new SqliteProtection(this.sql, now => this.eventId(now));
   private readonly freeRequests = new Map<string, UsageDeltas>();
   private readonly deletion = new AccountDeletion({
@@ -590,6 +596,126 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         this.maintenance?.schedule();
       });
     } else this.recordFree(utcDay(now), 'syncChecks');
+    return { ok: true, data: undefined };
+  }
+
+  async googleAccessToken(reference: SessionReference): Promise<LedgerReply<{ accessToken: string; expiresAt: number }>> {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const row = this.sql.exec<{
+      refresh_enc: ArrayBuffer; key_version: number; access_enc: ArrayBuffer | null;
+      access_expires_at: number | null; status: string;
+    }>('SELECT refresh_enc, key_version, access_enc, access_expires_at, status FROM google_grant WHERE id = 1').toArray()[0];
+    if (!row || row.status !== 'ok') return fail('consent_required');
+    if (!this.env.TOKEN_KEY_v1 || !this.env.GOOGLE_CLIENT_ID || !this.env.GOOGLE_CLIENT_SECRET) return fail('busy');
+    const rawKey = base64url.decode(this.env.TOKEN_KEY_v1);
+    if (rawKey.length !== 32) return fail('busy');
+    const key = await crypto.subtle.importKey('raw', Uint8Array.from(rawKey), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const codec = new WebCrypto(new Map([[1, key]]));
+    if (row.access_enc && row.access_expires_at && row.access_expires_at > now + 120_000) {
+      const accessToken = new TextDecoder('utf-8', { fatal: true }).decode(
+        await codec.open(new Uint8Array(row.access_enc), row.key_version),
+      );
+      return { ok: true, data: { accessToken, expiresAt: row.access_expires_at } };
+    }
+    const refreshToken = new TextDecoder('utf-8', { fatal: true }).decode(
+      await codec.open(new Uint8Array(row.refresh_enc), row.key_version),
+    );
+    const oauth = new GoogleOAuth({ clientId: this.env.GOOGLE_CLIENT_ID, clientSecret: this.env.GOOGLE_CLIENT_SECRET });
+    const fresh = await oauth.refresh(refreshToken);
+    const sealed = Uint8Array.from(await codec.seal(new TextEncoder().encode(fresh.accessToken), 1)).buffer;
+    this.sql.exec(
+      'UPDATE google_grant SET access_enc = ?, access_expires_at = ?, last_refresh_at = ? WHERE id = 1',
+      sealed, fresh.expiresAt, Date.now(),
+    );
+    return { ok: true, data: fresh };
+  }
+
+  async getSyncState(reference: SessionReference, ctx: Ctx): Promise<LedgerReply<ShardStateView>> {
+    const account = this.authorized(reference, Date.now());
+    if (!account) return fail('session_revoked');
+    const checked = await this.countSyncCheck(ctx);
+    if (!checked.ok) return checked;
+    return { ok: true, data: this.shards.state() };
+  }
+
+  adoptShards(reference: SessionReference, listed: ListedShard[]): LedgerReply<ShardStateView> {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    return { ok: true, data: this.shards.adopt(listed, now) };
+  }
+
+  async getShard(reference: SessionReference, name: string): Promise<LedgerReply<{ driveFileId: string; rev: number; size: number }>> {
+    if (!isValidShardName(name)) return fail('bad_request');
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const denied = this.featureDenied(account, 'sync.enabled', settings, now);
+    if (denied) return { ok: false, error: denied };
+    const shard = this.shards.get(name);
+    if (!shard) return fail('not_found');
+    return { ok: true, data: { driveFileId: shard.driveFileId, rev: shard.rev, size: shard.size } };
+  }
+
+  async leaseShardWrite(
+    reference: SessionReference,
+    ctx: Ctx,
+    name: string,
+    expectedRev: number,
+    sizeBytes: number,
+  ): Promise<LedgerReply<{ leaseId: string; resId: string; driveFileId: string | null; currentRev: number }>> {
+    if (!isValidShardName(name) || !Number.isSafeInteger(expectedRev) || expectedRev < 0 || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+      return fail('bad_request');
+    }
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const denied = this.featureDenied(account, 'sync.enabled', settings, now);
+    if (denied) return { ok: false, error: denied };
+    const maxBytes = this.numericLimit(account.plan, 'sync.shard.maxBytes', now, settings);
+    if (sizeBytes > maxBytes) return { ok: false, error: { code: 'too_large', maxBytes } };
+    const stored = this.shards.get(name);
+    const currentRev = stored?.rev ?? 0;
+    if (expectedRev !== currentRev) return { ok: false, error: { code: 'conflict', rev: currentRev } };
+    const active = this.shardLeases.get(name);
+    if (active && active.expiresAt > now) {
+      return { ok: false, error: { code: 'shard_locked', retryAfterSec: Math.max(1, Math.ceil((active.expiresAt - now) / 1000)) } };
+    }
+    const reserved = await this.reserve(ctx, { kind: 'shard.write', estimate: { driveUnits: 50, bytes: sizeBytes } });
+    if (!reserved.ok) return reserved;
+    const leaseSec = this.numericLimit(account.plan, 'sync.lease.sec', now, settings);
+    const leaseId = crypto.randomUUID();
+    this.shardLeases.set(name, { leaseId, resId: reserved.data.resId, currentRev, expiresAt: now + leaseSec * 1000 });
+    return {
+      ok: true,
+      data: { leaseId, resId: reserved.data.resId, driveFileId: stored?.driveFileId ?? null, currentRev },
+    };
+  }
+
+  commitShardWrite(
+    reference: SessionReference,
+    ctx: Ctx,
+    input: { leaseId: string; resId: string; name: string; driveFileId: string; sizeBytes: number },
+  ): LedgerReply<{ rev: number; revision: number }> {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const active = this.shardLeases.get(input.name);
+    if (!active || active.leaseId !== input.leaseId) return { ok: false, error: { code: 'conflict', rev: this.shards.get(input.name)?.rev ?? 0 } };
+    this.shardLeases.delete(input.name);
+    const committed = this.shards.commit(input.name, input.driveFileId, active.currentRev, input.sizeBytes, now);
+    this.commit(ctx, input.resId, { driveUnits: 50, bytes: input.sizeBytes });
+    return { ok: true, data: committed };
+  }
+
+  releaseShardLease(reference: SessionReference, name: string, leaseId: string): LedgerReply<void> {
+    if (!this.authorized(reference, Date.now())) return fail('session_revoked');
+    const active = this.shardLeases.get(name);
+    if (active && active.leaseId === leaseId) this.shardLeases.delete(name);
     return { ok: true, data: undefined };
   }
 

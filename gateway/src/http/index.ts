@@ -4,6 +4,7 @@ import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
 import { readerAdmin } from './reader-admin';
 import { manualCheckpoint, manualCheckpointPath } from './manual-checkpoint';
+import { syncShardMethods } from './sync-shards';
 import { governorShards } from '../core/governor';
 import type { GovernorEnv } from '../adapters/cloudflare/governor/governor-object';
 
@@ -31,8 +32,10 @@ export default {
     if (path === manualCheckpointPath) return manualCheckpoint(request, env);
     const admin = readerAdmin(request, path, env);
     if (admin) return admin;
-    if ((!sessionMethod(path) && !supportMethods(path).length)
-      || (path.startsWith('/v1/sync/') && !env.READING_SYNC_POC_READER_KEY)) return new Response(null, { status: 404 });
+    const isReadingPoc = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
+    const isSyncShard = syncShardMethods(path) !== null;
+    if ((!sessionMethod(path) && !isSyncShard && !supportMethods(path).length)
+      || (isReadingPoc && !env.READING_SYNC_POC_READER_KEY)) return new Response(null, { status: 404 });
     try {
       if (!auth || lastAuthEnv !== env) {
         lastAuthEnv = env;
