@@ -880,6 +880,14 @@ class ControlPlanePostgresHttpTest {
         assertEquals("US", db.queryForObject("SELECT last_country FROM iqra.accounts WHERE id=?", String.class, UUID.fromString(account)).trim());
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)));
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class)));
+        try (var connection = owner(); var statement = connection.createStatement()) {
+            statement.execute("UPDATE iqra.admin_report_snapshots SET generated_at=CURRENT_TIMESTAMP-INTERVAL '2 minutes'");
+        }
+        String all = "/admin/reports/usage?from=0001-01-01&through=" + through;
+        var allTime = body(http.exchange(all, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class));
+        assertTrue(allTime.path("coverage").path("allTime").asBoolean());
+        assertFalse(LocalDate.parse(allTime.path("coverage").path("firstObservedDay").asText()).isAfter(from));
+        assertTrue(allTime.path("coverage").path("requestedDays").asInt() >= 2);
     }
 
     @Test
