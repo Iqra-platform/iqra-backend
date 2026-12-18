@@ -91,7 +91,7 @@ export async function handleSyncShards(
         }
         const sizeBytes = new TextEncoder().encode(raw).byteLength;
         const result = await writeOneShard(identity, ctx, name, expectedRev, raw, sizeBytes, ledger, drive);
-        if (result.status === 200) {
+        if (result.ok) {
           headers.set('X-Iqra-Sync-Revision', String(result.revision));
           return Response.json({ rev: result.rev, revision: result.revision }, { status: 200, headers });
         }
@@ -119,7 +119,7 @@ export async function handleSyncShards(
         const raw = JSON.stringify(content);
         const sizeBytes = new TextEncoder().encode(raw).byteLength;
         const outcome = await writeOneShard(identity, ctx, name, baseRev, raw, sizeBytes, ledger, drive);
-        if (outcome.status === 200) {
+        if (outcome.ok) {
           latestRevision = outcome.revision;
           results.push({ name, status: 200, rev: outcome.rev });
         } else {
@@ -154,8 +154,8 @@ async function writeOneShard(
   ledger: SyncShardsLedger,
   drive: SyncShardsDrive,
 ): Promise<
-  | { status: 200; rev: number; revision: number }
-  | { status: number; rev?: number; body: Record<string, unknown> }
+  | { ok: true; rev: number; revision: number }
+  | { ok: false; status: number; rev?: number; body: Record<string, unknown> }
 > {
   let lease: Awaited<ReturnType<SyncShardsLedger['leaseShardWrite']>>;
   try {
@@ -164,13 +164,13 @@ async function writeOneShard(
     if (error instanceof LedgerFailure) {
       const detail = error.detail;
       if (detail.code === 'conflict') {
-        return { status: 409, rev: detail.rev, body: { error: 'conflict', rev: detail.rev } };
+        return { ok: false, status: 409, rev: detail.rev, body: { error: 'conflict', rev: detail.rev } };
       }
       if (detail.code === 'shard_locked') {
-        return { status: 409, body: { error: 'shard_locked', retryAfterSec: detail.retryAfterSec } };
+        return { ok: false, status: 409, body: { error: 'shard_locked', retryAfterSec: detail.retryAfterSec } };
       }
       if (detail.code === 'too_large') {
-        return { status: 413, body: { error: 'too_large', maxBytes: detail.maxBytes } };
+        return { ok: false, status: 413, body: { error: 'too_large', maxBytes: detail.maxBytes } };
       }
       throw error;
     }
@@ -186,11 +186,11 @@ async function writeOneShard(
       driveFileId: written.driveFileId,
       sizeBytes: written.size,
     });
-    return { status: 200, rev: committed.rev, revision: committed.revision };
+    return { ok: true, rev: committed.rev, revision: committed.revision };
   } catch (error) {
     await ledger.releaseShardLease(identity, name, lease.leaseId).catch(() => undefined);
     if (error instanceof DriveSyncFailure) {
-      return { status: 502, body: { error: 'upstream_error' } };
+      return { ok: false, status: 502, body: { error: 'upstream_error' } };
     }
     throw error;
   }
