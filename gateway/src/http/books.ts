@@ -126,7 +126,7 @@ export async function handleBooks(
           estimate: { driveUnits: 200, bytes: Math.max(0, estimateBytes) },
         });
         const download = await drive.downloadFile(token, fileId, rangeHeader);
-        if (download.status === 404 || download.status === 416) {
+        if (!('body' in download)) {
           await ledger.commit(identity, ctx, reservation.resId, { driveUnits: 200, bytes: 0 }).catch(() => undefined);
           return Response.json({ error: download.status === 404 ? 'not_found' : 'range_not_satisfiable' }, {
             status: download.status,
