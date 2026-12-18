@@ -128,16 +128,34 @@ class AdminUsageReportController {
         }, Date.valueOf(from), Date.valueOf(through));
         metrics.set("observedDenials", denials);
 
+        var startAt = java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant());
+        var endAt = java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant());
         var measurements = json.createArrayNode();
         db.query("""
-                WITH observed AS (
-                    SELECT account_id, sample->>'limitKey' AS limit_key, sample->>'plan' AS plan,
-                           threshold::integer AS threshold,
-                           (sample->'reached') @> jsonb_build_array(threshold::integer) AS reached
+                WITH settled AS (
+                    SELECT account_id, day, sample->>'limitKey' AS limit_key, sample->>'plan' AS plan, sample
                     FROM iqra.reader_usage_daily
                     CROSS JOIN LATERAL jsonb_array_elements(measurements) AS sample
-                    CROSS JOIN LATERAL jsonb_array_elements_text(sample->'configured') AS threshold
                     WHERE day BETWEEN ? AND ?
+                ), observed AS (
+                    SELECT s.account_id, s.limit_key, s.plan,
+                           threshold::integer AS threshold,
+                           (s.sample->'reached') @> jsonb_build_array(threshold::integer) AS reached
+                    FROM settled s
+                    CROSS JOIN LATERAL jsonb_array_elements_text(s.sample->'configured') AS threshold
+                    UNION ALL
+                    SELECT e.account_id, e.limit_key, e.plan_code AS plan,
+                           t.threshold,
+                           (e.limit_value > 0 AND (e.value * 100.0 / e.limit_value) >= t.threshold) AS reached
+                    FROM iqra.usage_threshold_events e
+                    CROSS JOIN (VALUES (25), (50), (75), (90), (100)) AS t(threshold)
+                    WHERE e.at >= ? AND e.at < ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM settled s
+                          WHERE s.account_id = e.account_id
+                            AND s.limit_key = e.limit_key
+                            AND s.day = (e.at AT TIME ZONE 'UTC')::date
+                      )
                 )
                 SELECT limit_key, threshold,
                     count(DISTINCT account_id) AS observed,
@@ -152,7 +170,7 @@ class AdminUsageReportController {
                     .put("observedAccounts", row.getLong("observed")).put("reachedAccounts", row.getLong("reached"))
                     .put("subscriberObserved", row.getLong("subscriber_observed")).put("subscriberReached", row.getLong("subscriber_reached"))
                     .put("freeObserved", row.getLong("free_observed")).put("freeReached", row.getLong("free_reached"));
-        }, Date.valueOf(from), Date.valueOf(through));
+        }, Date.valueOf(from), Date.valueOf(through), startAt, endAt);
         metrics.set("settledThresholds", measurements);
 
         var activity = json.createObjectNode();
@@ -202,8 +220,6 @@ class AdminUsageReportController {
 
 
         var enrollment = json.createArrayNode();
-        var startAt = java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant());
-        var endAt = java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant());
         db.query("""
                 SELECT source,count(*) AS records,count(DISTINCT account_id) AS accounts
                 FROM iqra.subscriptions WHERE created_at>=? AND created_at<?
@@ -299,8 +315,8 @@ class AdminUsageReportController {
     }
 
     private static void validate(LocalDate from, LocalDate through) {
-        if (from.getYear() < 1 || through.isBefore(from) || !through.isBefore(LocalDate.now(ZoneOffset.UTC))) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use complete UTC days");
+        if (from.getYear() < 1 || through.isBefore(from) || through.isAfter(LocalDate.now(ZoneOffset.UTC))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use UTC days up through today");
         }
     }
 
