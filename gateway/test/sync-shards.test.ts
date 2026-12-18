@@ -93,7 +93,10 @@ async function fixture(initialShards: Record<string, { id: string; body: string 
     TOKEN_KEY_v1: key,
     JWT_ED25519_v1: pkcs8,
     JWT_ED25519_PUBLIC_KEYS: JSON.stringify({ v1: spki }),
-  }, googleFetch, { syncDrive });
+  }, googleFetch, {
+    syncDrive,
+    accessToken: async () => ({ accessToken: 'cached-access', expiresAt: Date.now() + 3_600_000 }),
+  });
   if (!handler) throw new Error('Auth handler did not start');
 
   const baseHeaders = { Origin: origin, 'Iqra-Install-Id': 'inst-1', 'Iqra-App-Version': version, 'X-Iqra-Csrf': '1' };
@@ -108,21 +111,6 @@ async function fixture(initialShards: Record<string, { id: string; body: string 
   const hmacKey = await crypto.subtle.importKey('raw', Uint8Array.from(base64url.decode(key)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const digest = await crypto.subtle.sign('HMAC', hmacKey, new TextEncoder().encode(subject));
   const rk = base64url.encode(new Uint8Array(digest)).slice(0, 22);
-
-  // Seed cached access token so GoogleSyncDrive calls never hit external OAuth inside workerd tests.
-  const rawAes = Uint8Array.from(base64url.decode(key));
-  const aes = await crypto.subtle.importKey('raw', rawAes, 'AES-GCM', false, ['encrypt']);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, new TextEncoder().encode('cached-access'));
-  const sealed = new Uint8Array(iv.length + ct.byteLength);
-  sealed.set(iv, 0);
-  sealed.set(new Uint8Array(ct), iv.length);
-  await runInDurableObject(env.READER_LEDGER.getByName(rk), async (_instance, state) => {
-    state.storage.sql.exec(
-      'UPDATE google_grant SET access_enc = ?, access_expires_at = ? WHERE id = 1',
-      sealed.buffer, Date.now() + 3_600_000,
-    );
-  });
 
   const authHeaders = { ...baseHeaders, Authorization: 'Bearer ' + accessToken };
   return {

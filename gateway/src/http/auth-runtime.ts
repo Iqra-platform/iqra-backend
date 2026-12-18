@@ -30,7 +30,11 @@ export type AuthEnv = SupportEnv & {
   AUTH_JWT_AUDIENCE?: string;
 };
 
-export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch, overrides?: { syncDrive?: SyncShardsDrive }) {
+export async function buildAuth(
+  env: AuthEnv,
+  googleFetch?: typeof fetch,
+  overrides?: { syncDrive?: SyncShardsDrive; accessToken?: SyncShardsLedger['googleAccessToken'] },
+) {
   if (env.AUTH_ENABLED !== 'true') return null;
   const namespace = env.READER_LEDGER;
   if (!namespace) throw new Error('Missing Reader Ledger binding');
@@ -73,11 +77,11 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch, overri
   const reader = env.READING_SYNC_POC_READER_KEY;
   const syncShards: { ledger: SyncShardsLedger; drive: SyncShardsDrive } = {
     ledger: {
-      googleAccessToken: async (identity) => {
+      googleAccessToken: overrides?.accessToken ?? (async (identity) => {
         const reply = await namespace.getByName(identity.rk).googleAccessToken(identity);
         if (!reply.ok) throw new LedgerFailure(reply.error);
         return reply.data;
-      },
+      }),
       getSyncState: async (identity, ctx) => {
         const reply = await namespace.getByName(identity.rk).getSyncState(identity, ctx);
         if (!reply.ok) throw new LedgerFailure(reply.error);
