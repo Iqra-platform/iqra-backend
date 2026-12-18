@@ -839,6 +839,9 @@ class ControlPlanePostgresHttpTest {
                 .putArray("configured").add(25).add(90);
         ((ObjectNode) first.path("measurements").get(0)).putArray("reached").add(25);
         second.set("measurements", first.path("measurements").deepCopy());
+        first.putObject("activity").put("country","EG").put("plan","free");
+        second.putObject("activity").put("country","US").put("plan","subscriber");
+        second.putObject("syncActivity").put("journalOps",5).put("checkpointRequests",1).put("checkpointUnits",50);
         var denied = event(503, "limit.hit", account, key).put("at", eventAt)
                 .put("limit", "books.up.bytesPerDay").put("window", "day")
                 .put("value", 70).put("limitValue", 100).put("op", "book.upload");
@@ -869,8 +872,25 @@ class ControlPlanePostgresHttpTest {
         assertEquals(1, thresholds.get(0).path("reachedAccounts").asInt());
         assertEquals(1, thresholds.get(1).path("observedAccounts").asInt());
         assertEquals(0, thresholds.get(1).path("reachedAccounts").asInt());
+        assertEquals(5, refreshed.path("metrics").path("journalOps").asInt());
+        assertEquals(1, refreshed.path("metrics").path("checkpointRequests").asInt());
+        var activity = refreshed.path("metrics").path("activity");
+        assertEquals(1, activity.path("dau").asInt());
+        assertEquals(1, activity.path("mau").asInt());
+        assertEquals(1, activity.path("dauSubscribers").asInt());
+        assertEquals(1, activity.path("countries").size());
+        assertEquals("US", activity.path("countries").get(0).path("country").asText());
+        assertEquals("US", db.queryForObject("SELECT last_country FROM iqra.accounts WHERE id=?", String.class, UUID.fromString(account)).trim());
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)));
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class)));
+        try (var connection = owner(); var statement = connection.createStatement()) {
+            statement.execute("UPDATE iqra.admin_report_snapshots SET generated_at=CURRENT_TIMESTAMP-INTERVAL '2 minutes'");
+        }
+        String all = "/admin/reports/usage?from=0001-01-01&through=" + through;
+        var allTime = body(http.exchange(all, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class));
+        assertTrue(allTime.path("coverage").path("allTime").asBoolean());
+        assertFalse(LocalDate.parse(allTime.path("coverage").path("firstObservedDay").asText()).isAfter(from));
+        assertTrue(allTime.path("coverage").path("requestedDays").asInt() >= 2);
     }
 
     @Test

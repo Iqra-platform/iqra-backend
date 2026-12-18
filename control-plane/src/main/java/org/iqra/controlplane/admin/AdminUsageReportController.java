@@ -26,7 +26,7 @@ import org.springframework.web.server.ResponseStatusException;
 class AdminUsageReportController {
     private final JdbcTemplate db;
     private final ObjectMapper json;
-    private static final int MAX_REFRESH_DAYS = 31;
+    private static final LocalDate ALL_TIME = LocalDate.of(1, 1, 1);
 
     AdminUsageReportController(JdbcTemplate db, ObjectMapper json) {
         this.db = db;
@@ -50,9 +50,6 @@ class AdminUsageReportController {
                                              @RequestParam LocalDate through) {
         authorize(request, true);
         validate(from, through);
-        if (ChronoUnit.DAYS.between(from, through) + 1 > MAX_REFRESH_DAYS) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose at most 31 UTC days");
-        }
 
         db.execute("SET LOCAL statement_timeout = '5s'");
         Boolean acquired = db.queryForObject("SELECT pg_try_advisory_xact_lock(?)", Boolean.class, 7_913_370_013L);
@@ -71,12 +68,16 @@ class AdminUsageReportController {
         var coverage = json.createObjectNode()
                 .put("status", "observed_only")
                 .put("timezone", "UTC")
-                .put("requestedDays", ChronoUnit.DAYS.between(from, through) + 1);
+                .put("allTime", from.equals(ALL_TIME))
+                .put("requestedDays", from.equals(ALL_TIME) ? 0 : ChronoUnit.DAYS.between(from, through) + 1);
         var metrics = json.createObjectNode();
         db.query("""
-                SELECT count(DISTINCT day) AS days, count(*) AS reports, count(DISTINCT account_id) AS accounts,
+                SELECT min(day) AS first_day, count(DISTINCT day) AS days, count(*) AS reports, count(DISTINCT account_id) AS accounts,
                        sum(sync_reads) AS reads, sum(sync_writes) AS writes, sum(sync_checks) AS checks,
-                       sum(up_bytes) AS upload, sum(down_bytes) AS download, sum(drive_units) AS drive
+                       sum(up_bytes) AS upload, sum(down_bytes) AS download, sum(drive_units) AS drive,
+                       sum((sync_activity->>'journalOps')::bigint) AS journal_ops,
+                       sum((sync_activity->>'checkpointRequests')::bigint) AS checkpoint_requests,
+                       sum((sync_activity->>'checkpointUnits')::bigint) AS checkpoint_units
                 FROM iqra.reader_usage_daily
                 WHERE day >= ? AND day <= ?
                 """, row -> {
@@ -84,6 +85,9 @@ class AdminUsageReportController {
             coverage.put("daysWithSamples", row.getLong("days"));
             coverage.put("dailyReports", reports);
             if (reports > 0) {
+                LocalDate first = row.getObject("first_day", LocalDate.class);
+                coverage.put("firstObservedDay", first.toString());
+                if (from.equals(ALL_TIME)) coverage.put("requestedDays", ChronoUnit.DAYS.between(first, through) + 1);
                 metrics.put("observedAccounts", row.getLong("accounts"));
                 metrics.set("syncReadOperations", json.valueToTree(row.getBigDecimal("reads")));
                 metrics.set("syncWriteOperations", json.valueToTree(row.getBigDecimal("writes")));
@@ -91,6 +95,11 @@ class AdminUsageReportController {
                 metrics.set("bookUploadBytes", json.valueToTree(row.getBigDecimal("upload")));
                 metrics.set("bookDownloadBytes", json.valueToTree(row.getBigDecimal("download")));
                 metrics.set("driveUnits", json.valueToTree(row.getBigDecimal("drive")));
+                if (row.getBigDecimal("journal_ops") != null) {
+                    metrics.set("journalOps", json.valueToTree(row.getBigDecimal("journal_ops")));
+                    metrics.set("checkpointRequests", json.valueToTree(row.getBigDecimal("checkpoint_requests")));
+                    metrics.set("checkpointUnits", json.valueToTree(row.getBigDecimal("checkpoint_units")));
+                }
             }
         }, Date.valueOf(from), Date.valueOf(through));
 
@@ -107,6 +116,16 @@ class AdminUsageReportController {
                     .put("deniedAccounts", row.getLong("accounts"));
         }, java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant()),
                 java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()));
+        db.query("""
+                SELECT hits.key AS limit_key,sum(hits.value::bigint) AS operations,count(DISTINCT account_id) AS accounts
+                FROM iqra.reader_usage_daily CROSS JOIN LATERAL jsonb_each_text(limit_hits) AS hits
+                WHERE day BETWEEN ? AND ? AND hits.key IN ('readingSync.appendOpsPerMinute','readingSync.appendOpsPerDay')
+                  AND hits.value::bigint>0 GROUP BY hits.key
+                """, row -> {
+            String key = row.getString("limit_key");
+            denials.addObject().put("limitKey",key).put("window",key.endsWith("Minute") ? "minute" : "day")
+                    .put("deniedOperations",row.getLong("operations")).put("deniedAccounts",row.getLong("accounts"));
+        }, Date.valueOf(from), Date.valueOf(through));
         metrics.set("observedDenials", denials);
 
         var measurements = json.createArrayNode();
@@ -135,6 +154,64 @@ class AdminUsageReportController {
                     .put("freeObserved", row.getLong("free_observed")).put("freeReached", row.getLong("free_reached"));
         }, Date.valueOf(from), Date.valueOf(through));
         metrics.set("settledThresholds", measurements);
+
+        var activity = json.createObjectNode();
+        db.query("""
+                SELECT count(DISTINCT account_id) FILTER (WHERE day=?) AS dau,
+                    count(DISTINCT account_id) FILTER (WHERE day=? AND activity->>'plan'='subscriber') AS dau_subscribers,
+                    count(DISTINCT account_id) AS mau,
+                    count(DISTINCT account_id) FILTER (WHERE activity->>'plan'='subscriber') AS mau_subscribers,
+                    count(DISTINCT day) AS sampled_days
+                FROM iqra.reader_usage_daily WHERE day BETWEEN ? AND ? AND activity IS NOT NULL
+                """, row -> {
+            activity.put("sampledDays", row.getLong("sampled_days"));
+            if (row.getLong("sampled_days") > 0) {
+                if (row.getLong("dau") > 0) activity.put("dau", row.getLong("dau")).put("dauSubscribers", row.getLong("dau_subscribers"));
+                activity.put("mau", row.getLong("mau")).put("mauSubscribers", row.getLong("mau_subscribers"));
+            }
+        }, Date.valueOf(through), Date.valueOf(through), Date.valueOf(through.minusDays(29)), Date.valueOf(through));
+        var countries = json.createArrayNode();
+        db.query("""
+                WITH latest AS (
+                    SELECT DISTINCT ON (account_id) account_id, activity->>'country' AS country, activity->>'plan' AS plan
+                    FROM iqra.reader_usage_daily
+                    WHERE day BETWEEN ? AND ? AND activity IS NOT NULL ORDER BY account_id,day DESC
+                )
+                SELECT country,count(*) AS accounts,count(*) FILTER (WHERE plan='subscriber') AS subscribers
+                FROM latest GROUP BY country ORDER BY accounts DESC,country NULLS LAST
+                """, row -> {
+            var item = countries.addObject().put("accounts", row.getLong("accounts")).put("subscribers", row.getLong("subscribers"));
+            item.put("country", row.getString("country"));
+        }, Date.valueOf(from), Date.valueOf(through));
+        activity.set("countries", countries);
+        metrics.set("activity", activity);
+
+        var enrollment = json.createArrayNode();
+        var startAt = java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant());
+        var endAt = java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant());
+        db.query("""
+                SELECT source,count(*) AS records,count(DISTINCT account_id) AS accounts
+                FROM iqra.subscriptions WHERE created_at>=? AND created_at<?
+                GROUP BY source ORDER BY source
+                """, row -> { enrollment.addObject().put("source",row.getString("source"))
+                    .put("records",row.getLong("records")).put("accounts",row.getLong("accounts")); }, startAt, endAt);
+        db.query("""
+                SELECT count(*) AS records,count(DISTINCT account_id) AS accounts
+                FROM iqra.coupon_redemptions WHERE redeemed_at>=? AND redeemed_at<?
+                """, row -> { enrollment.addObject().put("source","coupon").put("records",row.getLong("records"))
+                    .put("accounts",row.getLong("accounts")); }, startAt, endAt);
+        metrics.set("subscriptionStarts", enrollment);
+        db.query("""
+                SELECT count(*) AS accounts,
+                    count(*) FILTER (WHERE a.plan_code<>'free' OR c.account_id IS NOT NULL) AS subscribers,
+                    count(*) FILTER (WHERE a.plan_code='free' AND c.account_id IS NOT NULL) AS coupon_accounts
+                FROM iqra.accounts a LEFT JOIN iqra.confirmed_coupon_access c ON c.account_id=a.id
+                WHERE a.identity_observed AND a.deleted_at IS NULL AND a.state<>'deleting'
+                """, row -> {
+            var current = metrics.putObject("currentAccounts");
+            current.put("total", row.getLong("accounts")).put("subscribers", row.getLong("subscribers"))
+                    .put("couponAccounts", row.getLong("coupon_accounts"));
+        });
 
         UUID id = UUID.randomUUID();
         db.update("""

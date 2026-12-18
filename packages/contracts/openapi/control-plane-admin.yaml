@@ -63,6 +63,8 @@ paths:
                         maskedEmail: {type: [string, 'null']}
                         accessSource: {type: string, enum: [free, coupon, unknown]}
                         accessExpiresAt: {type: [string, 'null'], format: date-time}
+                        country: {type: [string, 'null']}
+                        countryObservedOn: {type: [string, 'null'], format: date}
                   nextCursor: &customerNext
                     type: [string, 'null']
                     format: uuid
@@ -291,6 +293,8 @@ paths:
                       status: {const: observed_only}
                       timezone: {const: UTC}
                       requestedDays: {type: integer}
+                      allTime: {type: boolean}
+                      firstObservedDay: {type: string, format: date}
                       daysWithSamples: {type: integer}
                       dailyReports: {type: integer}
                   metrics:
@@ -303,6 +307,41 @@ paths:
                       bookUploadBytes: {type: number}
                       bookDownloadBytes: {type: number}
                       driveUnits: {type: number}
+                      journalOps: {type: number}
+                      checkpointRequests: {type: number}
+                      checkpointUnits: {type: number}
+                      currentAccounts:
+                        type: object
+                        properties:
+                          total: {type: integer}
+                          subscribers: {type: integer}
+                          couponAccounts: {type: integer}
+                      activity:
+                        type: object
+                        properties:
+                          dau: {type: integer}
+                          dauSubscribers: {type: integer}
+                          mau: {type: integer}
+                          mauSubscribers: {type: integer}
+                          sampledDays: {type: integer}
+                          countries:
+                            type: array
+                            items:
+                              type: object
+                              required: [country, accounts, subscribers]
+                              properties:
+                                country: {type: [string, 'null']}
+                                accounts: {type: integer}
+                                subscribers: {type: integer}
+                      subscriptionStarts:
+                        type: array
+                        items:
+                          type: object
+                          required: [source, records, accounts]
+                          properties:
+                            source: {type: string}
+                            records: {type: integer}
+                            accounts: {type: integer}
                       settledThresholds:
                         type: array
                         items:
@@ -2308,6 +2347,8 @@ paths:
                     type: boolean
                   accessSource: {type: string, enum: [free, coupon, unknown]}
                   accessExpiresAt: {type: [string, 'null'], format: date-time}
+                  country: {type: [string, 'null']}
+                  countryObservedOn: {type: [string, 'null'], format: date}
         "403":
           description: Staff access is required
         "404":

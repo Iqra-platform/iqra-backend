@@ -35,14 +35,14 @@ class AdminCustomersController {
     private static final String CUSTOMER_FIELDS = "a.id AS account_id, a.created_at AS joined_at, " + EFFECTIVE
             + " AS account_plan, a.state, " + MASKED_EMAIL
             + ", CASE WHEN a.plan_code='free' AND c.plan_code IS NOT NULL THEN 'coupon' WHEN a.plan_code='free' THEN 'free' ELSE 'unknown' END AS access_source"
-            + ", CASE WHEN a.plan_code='free' THEN c.expires_at END AS access_expires_at";
+            + ", CASE WHEN a.plan_code='free' THEN c.expires_at END AS access_expires_at, a.last_country, a.country_observed_on";
     private final JdbcTemplate db;
 
     AdminCustomersController(JdbcTemplate db) {
         this.db = db;
     }
 
-    record Account(UUID id, Instant joinedAt, String planCode, String state, String maskedEmail, String accessSource, Instant accessExpiresAt) {}
+    record Account(UUID id, Instant joinedAt, String planCode, String state, String maskedEmail, String accessSource, Instant accessExpiresAt, String country, LocalDate countryObservedOn) {}
     record Subscription(UUID id, Account account, String planCode, String source, String status,
                         Instant startedAt, Instant periodEnd) {}
     record Page<T>(List<T> items, UUID nextCursor) {}
@@ -139,7 +139,7 @@ class AdminCustomersController {
         var expires = row.getTimestamp("access_expires_at");
         return new Account(row.getObject("account_id", UUID.class), row.getTimestamp("joined_at").toInstant(),
                 row.getString("account_plan"), row.getString("state"), row.getString("masked_email"),
-                row.getString("access_source"), expires == null ? null : expires.toInstant());
+                row.getString("access_source"), expires == null ? null : expires.toInstant(), row.getString("last_country"), row.getObject("country_observed_on", LocalDate.class));
     }
 
     private static LocalDate date(String value) {

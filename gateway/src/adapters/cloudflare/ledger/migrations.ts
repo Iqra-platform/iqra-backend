@@ -130,6 +130,17 @@ export function migrate(storage: DurableObjectStorage) {
           settled INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0, 1))
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS usage_reservations_by_day ON usage_reservations(day);
+        CREATE TABLE IF NOT EXISTS reading_sync_usage (
+          day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
+          journal_ops INTEGER NOT NULL DEFAULT 0,
+          checkpoint_requests INTEGER NOT NULL DEFAULT 0,
+          checkpoint_units INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS foreground_activity (
+          day TEXT PRIMARY KEY REFERENCES usage_day(day) ON DELETE CASCADE,
+          country TEXT,
+          plan TEXT NOT NULL CHECK (plan IN ('free','subscriber'))
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS usage_measurement_reservations (
           id TEXT PRIMARY KEY REFERENCES usage_reservations(id) ON DELETE CASCADE,
           policy TEXT NOT NULL

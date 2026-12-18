@@ -350,6 +350,22 @@ it('records only settled usage under the policy captured at reservation', async 
   }));
 });
 
+it('records one consented foreground sample per reader UTC day', async () => {
+  const { stub } = await fixture();
+  const day = utcDay(Date.now());
+  await runInDurableObject(stub, (_instance, state) => state.storage.transactionSync(() => {
+    const usage = new SqliteUsage(state.storage.sql);
+    usage.recordForeground(day, 'free', 'EG');
+    usage.recordForeground(day, 'subscriber', 'US');
+    expect(usage.report(day).activity).toEqual({ country: 'EG', plan: 'free' });
+    expect(usage.report(day).syncWrites).toBe(0);
+    usage.recordReadingJournal(day, 5);
+    const held = usage.reserve({kind: 'reading.checkpoint', estimate: {driveUnits: 50, bytes: 0}}, 'reading-checkpoint', Date.now(), () => 1000);
+    usage.commit(held.resId, 'reading-checkpoint', {driveUnits: 50, bytes: 0});
+    expect(usage.report(day).syncActivity).toEqual({journalOps: 5, checkpointRequests: 1, checkpointUnits: 50});
+  }));
+});
+
 it('allows explicit per-plan overage while measuring the nominal threshold', async () => {
   const { rk, ledger, stub, a } = await fixture();
   await runInDurableObject(stub, (_instance, state) => {

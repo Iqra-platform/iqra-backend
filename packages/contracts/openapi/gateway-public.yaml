@@ -10,6 +10,19 @@ servers:
 security:
 - readerJwt: []
 paths:
+  /me/activity:
+    post:
+      operationId: recordReaderActivity
+      summary: Record a consented foreground day for an authenticated account
+      responses:
+        '204':
+          description: Daily activity recorded or previously present
+        '401':
+          description: Session unavailable
+        '403':
+          description: Request rejected
+        '404':
+          description: Activity feature disabled
   /me/coupons/redeem:
     post:
       operationId: redeemReaderCoupon

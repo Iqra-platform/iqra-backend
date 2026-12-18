@@ -14,7 +14,7 @@ const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
 const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor', 'idempotency-key'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
-  ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/account', 'DELETE'],
+  ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/me/activity', 'POST'], ['/v1/account', 'DELETE'],
   ['/v1/sync/changes', 'GET'], ['/v1/sync/bootstrap', 'GET'],
 ]);
 const maxReadingBody = 1_048_576;
@@ -33,6 +33,7 @@ type Dependencies = {
   ledger: SessionLedger;
   jwt: AccessJwt;
   google: Pick<GoogleSignIn<SessionResult>, 'execute'>;
+  activityEnabled?: boolean;
   support?: ReturnType<typeof supportClient>;
   webOrigins: ReadonlySet<string>;
   reading?: (identity: SessionIdentity, input: {
@@ -90,6 +91,14 @@ export class AuthHttp {
       const match = /^Bearer ([^\s]+)$/i.exec(request.headers.get('Authorization') ?? '');
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
+      if (path === '/v1/me/activity') {
+        if (!this.deps.activityEnabled || !this.deps.ledger.recordForeground) return new Response(null, { status: 404, headers });
+        if (origin || readRefreshCookie(request)) requireCsrf(request, origin);
+        const country = request.cf?.country;
+        const observed = typeof country === 'string' && /^[A-Z]{2}$/.test(country) && country !== 'XX' ? country : null;
+        await this.deps.ledger.recordForeground(identity.rk, identity, observed);
+        return new Response(null, { status: 204, headers });
+      }
       const route = supportAction(path, method);
       if (route && this.deps.support && this.deps.ledger.authorizeSupport) {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);

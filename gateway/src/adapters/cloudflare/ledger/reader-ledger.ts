@@ -167,6 +167,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       }, {
         assertAuthorized: verify,
         afterWrite: () => {
+          const { minute_count, day_count } = this.sql.exec<{ minute_count: number; day_count: number }>(
+            'SELECT minute_count, day_count FROM sync_admission WHERE day=?', utcDay(now)).one();
+          this.usage.recordReadingJournal(utcDay(now), day_count);
+          const thresholds = resolveLimit('usage.thresholds', account.plan, settings, this.override('usage.thresholds', now));
+          if (Array.isArray(thresholds)) {
+            this.usage.recordThresholdSample(utcDay(now), 'readingSync.appendOpsPerMinute', account.plan, thresholds, minute_count, readLimit('readingSync.appendOpsPerMinute'));
+            this.usage.recordThresholdSample(utcDay(now), 'readingSync.appendOpsPerDay', account.plan, thresholds, day_count, readLimit('readingSync.appendOpsPerDay'));
+          }
           jobs.markDirty(account.rk, now, checkpointSettings(account.plan, settings));
           (this.maintenance || this.readingMaintenance || undefined)?.schedule();
         },
@@ -174,7 +182,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       return { ok: true as const, data: { ...result, configVersion,
         needsSync: (applied?.kind === 'pull' ? applied.after : 0) < result.revision } };
     } catch (error) {
-      if (error instanceof LedgerFailure) return { ok: false as const, error: error.detail };
+      if (error instanceof LedgerFailure) {
+        if (error.detail.code === 'rate_limited' && ['readingSync.appendOpsPerMinute', 'readingSync.appendOpsPerDay'].includes(error.detail.limit)) {
+          const limit = error.detail.limit;
+          this.usageCommand(() => this.usage.recordHit(utcDay(Date.now()), limit));
+        }
+        return { ok: false as const, error: error.detail };
+      }
       throw error;
     }
   }
@@ -430,6 +444,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     return { ok: true, data: reply.data.session };
   }
 
+  recordForeground(reference: SessionReference, country: string | null): LedgerReply<void> {
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    if (country !== null && !/^[A-Z]{2}$/.test(country)) return fail('bad_request');
+    return this.usageCommand(() => { this.usage.recordForeground(utcDay(now), account.plan, country); });
+  }
+
   authorizeSupport(reference: SessionReference, mutation: false | 'ticket' | 'inbox' | 'coupon'): LedgerReply<number | null> {
     const now = Date.now();
     if (!this.authorized(reference, now)) return fail('session_revoked');
@@ -561,6 +583,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     if (this.maintenance) {
       this.ctx.storage.transactionSync(() => {
         this.recordFree(utcDay(now), 'syncChecks');
+        const thresholds = resolveLimit('usage.thresholds', account.plan, settings, this.override('usage.thresholds', now));
+        if (Array.isArray(thresholds)) this.usage.recordThresholdSample(utcDay(now), limit, account.plan, thresholds, count, limitValue);
         this.maintenance?.schedule();
       });
     } else this.recordFree(utcDay(now), 'syncChecks');
