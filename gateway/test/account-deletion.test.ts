@@ -241,6 +241,8 @@ it('fences entitlement revisions, account generations and legacy writes across e
   expect((await request('/entitlement', { ...active, revision: 1.5 })).status).toBe(400);
   expect((await request('/entitlement', active)).status).toBe(204);
   expect(await stub.summary()).toMatchObject({ plan: 'subscriber' });
+  expect(await stub.customerUsage(accountId)).toMatchObject({ accountId, asOf: expect.any(Number) });
+  expect(await stub.customerUsage('12345678-1234-4123-8123-123456789abd')).toBeNull();
   await evictDurableObject(stub);
   expect((await request('/entitlement', active)).status).toBe(204);
   expect((await request('/entitlement', { ...active, revision: 1, plan: 'free', until: null })).status).toBe(409);

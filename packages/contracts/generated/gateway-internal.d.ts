@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/readers/{rk}/usage/{accountId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read metered counters for a specific account generation */
+        get: operations["readCustomerUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/readers/{rk}/limits": {
         parameters: {
             query?: never;
@@ -384,6 +401,45 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    readCustomerUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rk: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description UTC usage counters including reservations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        accountId: string;
+                        asOf: number;
+                        today: {
+                            [key: string]: number;
+                        };
+                        week: {
+                            [key: string]: number;
+                        };
+                        month: {
+                            [key: string]: number;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
         };
     };
     setReaderLimits: {

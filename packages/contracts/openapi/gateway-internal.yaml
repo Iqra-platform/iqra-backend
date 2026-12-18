@@ -205,6 +205,41 @@ paths:
                 properties:
                   error: {const: conflict}
                   revision: {type: integer}
+  /internal/readers/{rk}/usage/{accountId}:
+    get:
+      operationId: readCustomerUsage
+      summary: Read metered counters for a specific account generation
+      parameters:
+      - in: path
+        name: rk
+        required: true
+        schema: {type: string, pattern: '^[A-Za-z0-9_-]{22}$'}
+      - in: path
+        name: accountId
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: UTC usage counters including reservations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accountId, asOf, today, week, month]
+                properties:
+                  accountId: {type: string, format: uuid}
+                  asOf: {type: integer}
+                  today: &usageWindow
+                    type: object
+                    additionalProperties: {type: integer, minimum: 0}
+                  week: *usageWindow
+                  month: *usageWindow
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
   /internal/readers/{rk}/limits:
     put:
       operationId: setReaderLimits

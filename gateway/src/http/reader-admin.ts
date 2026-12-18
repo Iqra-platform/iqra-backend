@@ -6,6 +6,15 @@ import { signedInternal, signedPut, type ControlEnv } from './control';
 const readerRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})(?:\/(plan|entitlement|limits|state|sessions\/revoke|export|usage-seed))?$/;
 
 export function readerAdmin(request: Request, path: string, env: AuthEnv & ControlEnv): Promise<Response> | undefined {
+  const usageRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})\/usage\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(path);
+  if (usageRoute) {
+    const [, rk, accountId] = usageRoute;
+    const namespace = env.READER_LEDGER;
+    return signedInternal(request, namespace && env.CP_HMAC_KEY_v1, 'GET', false, async (_body, _delivery, headers) => {
+      const result = await namespace!.getByName(rk).customerUsage(accountId);
+      return result ? Response.json(result, { headers }) : Response.json({ error: 'not_found' }, { status: 404, headers });
+    });
+  }
   const route = readerRoute.exec(path);
   if (!route) return undefined;
   const [, rk, action] = route;

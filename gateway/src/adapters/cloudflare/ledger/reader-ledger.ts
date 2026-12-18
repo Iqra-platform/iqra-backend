@@ -715,6 +715,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     });
   }
 
+  customerUsage(accountId: string) {
+    const account = this.account();
+    if (!account || account.account_id !== accountId || account.state === 'deleting') return null;
+    const now = Date.now();
+    const usage = this.usage.view(now, this.freeRequests);
+    return { accountId, asOf: now, today: usage.today, week: usage.week, month: usage.month };
+  }
+
   summary() {
     const account = this.account();
     if (!account) return null;
