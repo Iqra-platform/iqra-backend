@@ -1,4 +1,4 @@
-import { base64url, importPKCS8, importSPKI } from 'jose';
+import { base64url, createRemoteJWKSet, importPKCS8, importSPKI, jwtVerify } from 'jose';
 import type { ReaderLedger } from '../adapters/cloudflare/ledger/reader-ledger';
 import { fromNamespace } from '../adapters/cloudflare/ledger/session-ledger';
 import { AccessJwt } from '../adapters/crypto/access-jwt';
@@ -16,6 +16,7 @@ export type AuthEnv = SupportEnv & {
   AUTH_GOOGLE_DIAGNOSTICS?: string;
   AUTH_WEB_ORIGINS?: string;
   AUTH_ANDROID_REDIRECT_URIS?: string;
+  DEV_ANDROID_ACCESS_AUD?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   ROUTING_SECRET?: string;
@@ -62,9 +63,13 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     oauth, ledger, routingKey, newAccountId: () => crypto.randomUUID(),
     grantCrypto: new WebCrypto(new Map([[1, grantKey]])), grantKeyVersion: 1,
     redirectUris: { web, android: env.AUTH_ANDROID_REDIRECT_URIS ? list(env.AUTH_ANDROID_REDIRECT_URIS) : [] },
+    androidServerCode: !!env.DEV_ANDROID_ACCESS_AUD && env.AUTH_JWT_ISSUER === 'https://iqra-gateway-dev.ibrahim0diab.workers.dev',
   });
+  const verifyNativeAccess = env.DEV_ANDROID_ACCESS_AUD &&
+    env.AUTH_JWT_ISSUER === 'https://iqra-gateway-dev.ibrahim0diab.workers.dev'
+    ? androidAccessVerifier(env.DEV_ANDROID_ACCESS_AUD) : undefined;
   const reader = env.READING_SYNC_POC_READER_KEY;
-  return new AuthHttp({ ledger, jwt, google, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), support: supportClient(env, Date.now, fetch, async (identity) => {
+  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), support: supportClient(env, Date.now, fetch, async (identity) => {
       const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;
@@ -100,4 +105,15 @@ function secretBytes(value: string | undefined) {
   const bytes = base64url.decode(required(value));
   if (bytes.length !== 32) throw new Error('Invalid authentication key length');
   return Uint8Array.from(bytes);
+}
+
+function androidAccessVerifier(audience: string) {
+  const issuer = 'https://muddy-hat-6aaf.cloudflareaccess.com';
+  const keys = createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer), { timeoutDuration: 5000 });
+  return async (assertion: string) => {
+    try {
+      const { payload } = await jwtVerify(assertion, keys, { algorithms: ['RS256'], issuer, audience });
+      return typeof payload.email === 'string' && payload.email.length > 0 && typeof payload.sub === 'string' && !!payload.sub;
+    } catch { return false; }
+  };
 }
