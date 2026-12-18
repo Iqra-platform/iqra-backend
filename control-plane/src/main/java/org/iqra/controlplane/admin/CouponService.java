@@ -64,6 +64,10 @@ public class CouponService {
     }
 
     public List<Campaign> list(UUID after, int size, LocalDate from, LocalDate through) {
+        return list(after, size, from, through, 0);
+    }
+
+    public List<Campaign> list(UUID after, int size, LocalDate from, LocalDate through, long offset) {
         if (size < 1 || size > 50) throw invalid();
         if ((from == null) != (through == null) || from != null && through.isBefore(from)) throw invalid();
         var zone = ZoneId.of("Africa/Cairo");
@@ -74,8 +78,20 @@ public class CouponService {
                 FROM iqra.coupon_campaigns
                 WHERE (?::uuid IS NULL OR id > ?::uuid)
                   AND (?::timestamptz IS NULL OR created_at>=?::timestamptz)
-                  AND (?::timestamptz IS NULL OR created_at<?::timestamptz) ORDER BY id LIMIT ?
-                """, (row, index) -> campaign(row), after, after, start, start, end, end, size);
+                  AND (?::timestamptz IS NULL OR created_at<?::timestamptz) ORDER BY id LIMIT ? OFFSET ?
+                """, (row, index) -> campaign(row), after, after, start, start, end, end, size, offset);
+    }
+
+    public Long count(LocalDate from, LocalDate through) {
+        if ((from == null) != (through == null) || from != null && through.isBefore(from)) throw invalid();
+        var zone = ZoneId.of("Africa/Cairo");
+        Timestamp start = from == null ? null : Timestamp.from(from.atStartOfDay(zone).toInstant());
+        Timestamp end = through == null ? null : Timestamp.from(through.plusDays(1).atStartOfDay(zone).toInstant());
+        return db.queryForObject("""
+                SELECT count(*) FROM iqra.coupon_campaigns
+                WHERE (?::timestamptz IS NULL OR created_at>=?::timestamptz)
+                  AND (?::timestamptz IS NULL OR created_at<?::timestamptz)
+                """, Long.class, start, start, end, end);
     }
 
     @Transactional

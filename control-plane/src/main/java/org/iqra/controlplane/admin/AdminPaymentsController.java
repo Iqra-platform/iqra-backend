@@ -25,54 +25,77 @@ class AdminPaymentsController {
     AdminPaymentsController(JdbcTemplate db) { this.db = db; }
 
     record Order(UUID id, UUID accountId, String planCode, String environment, String currency,
-                 String amountMinor, Instant createdAt) {}
+                 String amountMinor, Instant createdAt, String maskedEmail, String country,
+                 String provider, String providerOrderRef, String status) {}
     record Attempt(UUID id, String provider, String merchant, String environment, String providerOrderRef, String providerAttemptRef, Instant createdAt) {}
     record Effect(UUID id, UUID attemptId, String kind, String amountMinor, Instant occurredAt) {}
-    record Page(List<Order> items, UUID nextCursor) {}
+    record Page(List<Order> items, UUID nextCursor, Long total) {}
     record Details(Order order, List<Attempt> attempts, List<Effect> effects, boolean truncated) {}
 
+    private static final String ORDER_VIEW = """
+            SELECT o.*, CASE WHEN position('@' IN a.email)>1 THEN left(a.email,1)||'•••@'||split_part(a.email,'@',2) END AS masked_email,
+                a.last_country, attempt.provider, attempt.provider_order_ref,
+                CASE WHEN effect.review THEN 'review'
+                     WHEN effect.refunded>0 AND effect.refunded>=effect.captured THEN 'refunded'
+                     WHEN effect.refunded>0 THEN 'partial_refund'
+                     WHEN effect.captured>0 THEN 'paid'
+                     WHEN effect.failed THEN 'failed' ELSE 'pending' END AS status
+            FROM iqra.billing_orders o JOIN iqra.accounts a ON a.id=o.account_id
+            LEFT JOIN LATERAL (SELECT provider,provider_order_ref FROM iqra.billing_attempts
+                WHERE order_id=o.id ORDER BY created_at DESC,id DESC LIMIT 1) attempt ON true
+            LEFT JOIN LATERAL (SELECT COALESCE(sum(amount_minor) FILTER (WHERE kind='capture'),0) AS captured,
+                 COALESCE(sum(amount_minor) FILTER (WHERE kind='refund'),0) AS refunded,
+                 bool_or(kind='failed') AS failed, bool_or(kind IN ('dispute','reversal')) AS review
+                FROM iqra.billing_effects WHERE order_id=o.id) effect ON true
+            """;
+    private static final String ORDER_FILTER = """
+            WHERE (?::uuid IS NULL OR o.account_id=?::uuid) AND (?::uuid IS NULL OR o.id=?::uuid)
+              AND (?::timestamptz IS NULL OR o.created_at>=?::timestamptz)
+              AND (?::timestamptz IS NULL OR o.created_at<?::timestamptz)
+              AND (?::text IS NULL OR o.environment=?)
+              AND (?::text IS NULL OR EXISTS (
+                  SELECT 1 FROM iqra.billing_attempts m WHERE m.order_id=o.id AND m.provider=?
+                    AND (?::text IS NULL OR m.merchant=?)
+                    AND (?::text IS NULL OR m.provider_order_ref=? OR m.provider_attempt_ref=?)))
+            """;
+
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     @GetMapping("/admin/orders")
     ResponseEntity<Page> list(HttpServletRequest request, @RequestParam(required = false) UUID accountId,
             @RequestParam(required = false) UUID orderId, @RequestParam(required = false) UUID cursor,
             @RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate through,
             @RequestParam(required = false) String provider, @RequestParam(required = false) String merchant,
             @RequestParam(required = false) String environment, @RequestParam(required = false) String providerRef,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(required = false) String status, @RequestParam(required = false) Integer page,
+            @RequestParam(defaultValue = "false") boolean includeTotal, @RequestParam(defaultValue = "20") int limit) {
         owner(request);
-        if (limit < 1 || limit > 50) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        var window = new AdminPageWindow(page, includeTotal, cursor, limit);
         if ((from == null) != (through == null) || from != null && through.isBefore(from))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        if (providerRef != null) {
-            if (providerRef.isBlank() || providerRef.length() > 256 || provider == null || merchant == null
-                    || provider.isBlank() || merchant.isBlank() || provider.length() > 256 || merchant.length() > 256
-                    || !("test".equals(environment) || "live".equals(environment)))
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        } else if (provider != null || merchant != null || environment != null) {
+        if (environment != null && !java.util.Set.of("test","live").contains(environment)
+                || status != null && !java.util.Set.of("paid","refunded","partial_refund","failed","pending","review").contains(status)
+                || provider != null && (provider.isBlank() || provider.length()>256)
+                || merchant != null && (provider == null || merchant.isBlank() || merchant.length()>256)
+                || providerRef != null && (providerRef.isBlank() || providerRef.length()>256 || provider==null || merchant==null || environment==null))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        }
-        var zone = ZoneId.of("Africa/Cairo");
-        Timestamp start = from == null ? null : Timestamp.from(from.atStartOfDay(zone).toInstant());
-        Timestamp end = through == null ? null : Timestamp.from(through.plusDays(1).atStartOfDay(zone).toInstant());
-        var rows = db.query("""
-                SELECT o.* FROM iqra.billing_orders o
-                WHERE (?::uuid IS NULL OR account_id=?::uuid) AND (?::uuid IS NULL OR id=?::uuid)
-                  AND (?::uuid IS NULL OR id>?::uuid)
-                  AND (?::timestamptz IS NULL OR created_at>=?::timestamptz)
-                  AND (?::timestamptz IS NULL OR created_at<?::timestamptz)
-                  AND (?::text IS NULL OR EXISTS (
-                      SELECT 1 FROM iqra.billing_attempts a
-                      WHERE a.order_id=o.id AND a.provider=? AND a.merchant=? AND a.environment=?
-                        AND (a.provider_order_ref=? OR a.provider_attempt_ref=?)))
-                ORDER BY id LIMIT ?
-                """, (row, index) -> order(row), accountId, accountId, orderId, orderId, cursor, cursor, start, start, end, end, providerRef, provider, merchant, environment, providerRef, providerRef, limit + 1);
-        var items = List.copyOf(rows.subList(0, Math.min(rows.size(), limit)));
-        return privateResponse(new Page(items, rows.size() > items.size() ? items.getLast().id() : null));
+        db.execute("SET LOCAL statement_timeout = '5s'");
+        var zone= ZoneId.of("Africa/Cairo");
+        Timestamp start=from==null?null:Timestamp.from(from.atStartOfDay(zone).toInstant());
+        Timestamp end=through==null?null:Timestamp.from(through.plusDays(1).atStartOfDay(zone).toInstant());
+        var args = new java.util.ArrayList<Object>(java.util.Arrays.asList(accountId,accountId,orderId,orderId,start,start,end,end,
+                environment,environment,provider,provider,merchant,merchant,providerRef,providerRef,providerRef,status,status));
+        String filtered="SELECT * FROM ("+ORDER_VIEW+ORDER_FILTER+") matched WHERE (?::text IS NULL OR status=?)";
+        Long total=includeTotal?db.queryForObject("SELECT count(*) FROM ("+filtered+") counted",Long.class,args.toArray()):null;
+        args.add(cursor);args.add(cursor);args.add(limit+1);args.add(window.offset());
+        var rows=db.query(filtered+" AND (?::uuid IS NULL OR id>?::uuid) ORDER BY id LIMIT ? OFFSET ?",(row,index)->order(row),args.toArray());
+        var items=List.copyOf(rows.subList(0,Math.min(rows.size(),limit)));
+        return privateResponse(new Page(items,rows.size()>items.size()?items.getLast().id():null,total));
     }
 
     @GetMapping("/admin/orders/{id}")
     ResponseEntity<Details> details(HttpServletRequest request, @PathVariable UUID id) {
         owner(request);
-        var order = db.query("SELECT * FROM iqra.billing_orders WHERE id=?", (row, index) -> order(row), id)
+        var order = db.query(ORDER_VIEW + " WHERE o.id=?", (row, index) -> order(row), id)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         var attempts = db.query("""
                 SELECT id, provider, merchant, environment, provider_order_ref, provider_attempt_ref, created_at FROM iqra.billing_attempts
@@ -91,7 +114,8 @@ class AdminPaymentsController {
     private static Order order(java.sql.ResultSet row) throws java.sql.SQLException {
         return new Order(row.getObject("id", UUID.class), row.getObject("account_id", UUID.class),
                 row.getString("plan_code"), row.getString("environment"), row.getString("currency"),
-                row.getString("amount_minor"), row.getTimestamp("created_at").toInstant());
+                row.getString("amount_minor"), row.getTimestamp("created_at").toInstant(), row.getString("masked_email"),
+                row.getString("last_country"), row.getString("provider"), row.getString("provider_order_ref"), row.getString("status"));
     }
 
     private static void owner(HttpServletRequest request) {

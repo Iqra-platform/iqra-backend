@@ -185,6 +185,21 @@ class AdminUsageReportController {
         }, Date.valueOf(from), Date.valueOf(through));
         activity.set("countries", countries);
         metrics.set("activity", activity);
+        var trend = json.createArrayNode();
+        // At most fourteen intervals. Each interval counts distinct observed foreground accounts.
+        db.query("""
+                WITH selected AS (
+                    SELECT day, account_id FROM iqra.reader_usage_daily
+                    WHERE day BETWEEN ? AND ? AND activity IS NOT NULL
+                ), bounds AS (
+                    SELECT min(day) AS first, greatest(1,ceil((?::date - min(day) + 1)/14.0)::integer) AS width FROM selected
+                )
+                SELECT first + ((day-first)/width)*width AS bucket, count(DISTINCT account_id) AS accounts
+                FROM selected CROSS JOIN bounds GROUP BY bucket ORDER BY bucket
+                """, row -> { trend.addObject().put("date",row.getDate("bucket").toLocalDate().toString()).put("accounts",row.getLong("accounts")); },
+                Date.valueOf(from),Date.valueOf(through),Date.valueOf(through));
+        activity.set("trend",trend);
+
 
         var enrollment = json.createArrayNode();
         var startAt = java.sql.Timestamp.from(from.atStartOfDay(ZoneOffset.UTC).toInstant());
@@ -212,6 +227,45 @@ class AdminUsageReportController {
             current.put("total", row.getLong("accounts")).put("subscribers", row.getLong("subscribers"))
                     .put("couponAccounts", row.getLong("coupon_accounts"));
         });
+
+        var current = (com.fasterxml.jackson.databind.node.ObjectNode) metrics.path("currentAccounts");
+        db.query("""
+                SELECT count(*) AS new_accounts FROM iqra.accounts
+                WHERE identity_observed AND deleted_at IS NULL AND created_at>=? AND created_at<?
+                """, row -> { current.put("newAccounts",row.getLong("new_accounts")); },startAt,endAt);
+        var attention = metrics.putObject("attention");
+        db.query("""
+                SELECT
+                  (SELECT count(*) FROM iqra.support_tickets WHERE status<>'closed') AS messages,
+                  (SELECT count(*) FROM iqra.subscriptions WHERE status='past_due') AS past_due,
+                  (SELECT count(DISTINCT account_id) FROM iqra.usage_threshold_events
+                    WHERE blocked AND limit_key='books.up.bytesPerDay' AND at>=? AND at<?) AS upload_denials
+                """, row -> {
+            attention.put("openMessages",row.getLong("messages")).put("pastDue",row.getLong("past_due"))
+                    .put("uploadDenials",row.getLong("upload_denials"));
+        },java.sql.Timestamp.from(LocalDate.now(ZoneOffset.UTC).atStartOfDay(ZoneOffset.UTC).toInstant()),
+           java.sql.Timestamp.from(LocalDate.now(ZoneOffset.UTC).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()));
+        var collections = json.createArrayNode();
+        // Never mix currencies or test effects. Preserve exact integer minor units.
+        db.query("""
+                WITH live AS (
+                    SELECT currency,kind,amount_minor,(occurred_at AT TIME ZONE 'UTC')::date AS day
+                    FROM iqra.billing_effects WHERE environment='live' AND occurred_at>=? AND occurred_at<?
+                ), bounds AS (
+                    SELECT min(day) AS first,greatest(1,ceil((?::date-min(day)+1)/14.0)::integer) AS width FROM live
+                )
+                SELECT currency,first+((day-first)/width)*width AS bucket,
+                    COALESCE(sum(amount_minor) FILTER (WHERE kind='capture'),0)::text AS gross,
+                    COALESCE(sum(amount_minor) FILTER (WHERE kind='refund'),0)::text AS refunds,
+                    count(*) FILTER (WHERE kind IN ('dispute','reversal')) AS review,
+                    count(*) FILTER (WHERE kind='failed') AS failures
+                FROM live CROSS JOIN bounds GROUP BY currency,bucket ORDER BY currency,bucket
+                """, row -> {
+            collections.addObject().put("currency",row.getString("currency").trim()).put("date",row.getDate("bucket").toLocalDate().toString())
+                    .put("grossMinor",row.getString("gross")).put("refundMinor",row.getString("refunds"))
+                    .put("review",row.getLong("review")).put("failures",row.getLong("failures"));
+        },startAt,endAt,Date.valueOf(through));
+        metrics.set("collections",collections);
 
         UUID id = UUID.randomUUID();
         db.update("""

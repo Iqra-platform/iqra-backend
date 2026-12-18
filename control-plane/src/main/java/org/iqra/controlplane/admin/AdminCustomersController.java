@@ -45,8 +45,9 @@ class AdminCustomersController {
     record Account(UUID id, Instant joinedAt, String planCode, String state, String maskedEmail, String accessSource, Instant accessExpiresAt, String country, LocalDate countryObservedOn) {}
     record Subscription(UUID id, Account account, String planCode, String source, String status,
                         Instant startedAt, Instant periodEnd) {}
-    record Page<T>(List<T> items, UUID nextCursor) {}
+    record Page<T>(List<T> items, UUID nextCursor, Long total) {}
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     @GetMapping("/admin/customers")
     ResponseEntity<Page<Account>> customers(HttpServletRequest request,
             @RequestParam(required = false) UUID accountId,
@@ -55,13 +56,17 @@ class AdminCustomersController {
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String through,
             @RequestParam(required = false) UUID cursor,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(required = false) String limitKey, @RequestParam(required = false) Integer threshold,
+            @RequestParam(defaultValue = "20") int limit, @RequestParam(required = false) Integer page,
+            @RequestParam(defaultValue = "false") boolean includeTotal) {
         requireStaff(request);
-        var filters = new Filters("a.id", "a.created_at", accountId, plan, state, null, from, through, cursor, limit);
+        db.execute("SET LOCAL statement_timeout = '5s'");
+        var filters = new Filters("a.id", "a.created_at", accountId, plan, state, null, from, through, cursor, limit, new AdminPageWindow(page, includeTotal, cursor, limit), limitKey, threshold);
         return privateResponse(fetchPage("SELECT " + CUSTOMER_FIELDS + " FROM iqra.accounts a" + FROM_ACCOUNTS,
                 "a.id", filters, (row, index) -> account(row), Account::id));
     }
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
     @GetMapping("/admin/customer-subscriptions")
     ResponseEntity<Page<Subscription>> subscriptions(HttpServletRequest request,
             @RequestParam(required = false) UUID accountId,
@@ -71,9 +76,11 @@ class AdminCustomersController {
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String through,
             @RequestParam(required = false) UUID cursor,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(defaultValue = "20") int limit, @RequestParam(required = false) Integer page,
+            @RequestParam(defaultValue = "false") boolean includeTotal) {
         requireStaff(request);
-        var filters = new Filters("s.id", "s.created_at", accountId, plan, state, source, from, through, cursor, limit);
+        db.execute("SET LOCAL statement_timeout = '5s'");
+        var filters = new Filters("s.id", "s.created_at", accountId, plan, state, source, from, through, cursor, limit, new AdminPageWindow(page, includeTotal, cursor, limit), null, null);
         var sql = "SELECT " + CUSTOMER_FIELDS
                 + ", s.id, s.plan_code, s.source, s.status, s.created_at, s.current_period_end"
                 + " FROM iqra.subscriptions s JOIN iqra.accounts a ON a.id = s.account_id" + FROM_ACCOUNTS;
@@ -86,7 +93,7 @@ class AdminCustomersController {
     }
 
     private record Filters(String order, String date, UUID account, String plan, String state, String source,
-                           String from, String through, UUID cursor, int limit) {}
+                           String from, String through, UUID cursor, int limit, AdminPageWindow window, String limitKey, Integer threshold) {}
 
     private <T> Page<T> fetchPage(String select, String order, Filters filters,
             RowMapper<T> mapper, java.util.function.Function<T, UUID> id) {
@@ -116,7 +123,19 @@ class AdminCustomersController {
             sql.append(" AND s.source = ?");
             args.add(filters.source());
         }
-        if (filters.from() != null || filters.through() != null) {
+        if ((filters.limitKey()==null)!=(filters.threshold()==null)
+                || filters.limitKey()!=null && (!filters.limitKey().matches("[A-Za-z0-9.]{1,60}") || filters.threshold()<1 || filters.threshold()>100))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if (filters.limitKey()!=null) {
+            sql.append(" AND EXISTS (SELECT 1 FROM iqra.reader_usage_daily u CROSS JOIN LATERAL jsonb_array_elements(u.measurements) m WHERE u.account_id=a.id AND m->>'limitKey'=? AND m->'reached' @> jsonb_build_array(?::integer)");
+            args.add(filters.limitKey()); args.add(filters.threshold());
+            if (filters.from()!=null || filters.through()!=null) {
+                var from=date(filters.from()); var through=date(filters.through());
+                if(through.isBefore(from)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+                sql.append(" AND u.day BETWEEN ? AND ?"); args.add(java.sql.Date.valueOf(from));args.add(java.sql.Date.valueOf(through));
+            }
+            sql.append(")");
+        } else if (filters.from() != null || filters.through() != null) {
             var from = date(filters.from());
             var through = date(filters.through());
             if (through.isBefore(from)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -124,15 +143,17 @@ class AdminCustomersController {
             args.add(Timestamp.from(from.atStartOfDay(REPORTING_ZONE).toInstant()));
             args.add(Timestamp.from(through.plusDays(1).atStartOfDay(REPORTING_ZONE).toInstant()));
         }
+        Long total = filters.window().includeTotal() ? db.queryForObject("SELECT count(*) FROM (" + sql + ") matches", Long.class, args.toArray()) : null;
         if (filters.cursor() != null) {
             sql.append(" AND ").append(order).append(" > ?");
             args.add(filters.cursor());
         }
-        sql.append(" ORDER BY ").append(order).append(" LIMIT ?");
+        sql.append(" ORDER BY ").append(order).append(" LIMIT ? OFFSET ?");
         args.add(filters.limit() + 1);
+        args.add(filters.window().offset());
         var rows = db.query(sql.toString(), mapper, args.toArray());
         var shown = List.copyOf(rows.subList(0, Math.min(rows.size(), filters.limit())));
-        return new Page<>(shown, rows.size() > shown.size() ? id.apply(shown.getLast()) : null);
+        return new Page<>(shown, rows.size() > shown.size() ? id.apply(shown.getLast()) : null, total);
     }
 
     private static Account account(java.sql.ResultSet row) throws java.sql.SQLException {

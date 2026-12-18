@@ -21,7 +21,7 @@ class AdminCouponController {
 
     AdminCouponController(CouponService coupons, CouponDelivery delivery) { this.coupons = coupons; this.delivery = delivery; }
 
-    record Page(List<CouponService.Campaign> items, UUID nextCursor) {}
+    record Page(List<CouponService.Campaign> items, UUID nextCursor, Long total) {}
     record Create(String code, String label, String planCode, JsonNode durationMonths,
                   Instant claimBefore, JsonNode redemptionCap, String reason) {}
     record Pause(Long revision, Boolean paused, String reason) {}
@@ -29,12 +29,15 @@ class AdminCouponController {
     @GetMapping("/admin/coupons")
     ResponseEntity<Page> list(HttpServletRequest request, @RequestParam(required = false) UUID cursor,
                               @RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate through,
-                              @RequestParam(defaultValue = "20") int limit) {
+                              @RequestParam(defaultValue = "20") int limit, @RequestParam(required = false) Integer page,
+                              @RequestParam(defaultValue = "false") boolean includeTotal) {
         requireOwner(request);
         if (limit < 1 || limit > 49) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        var rows = coupons.list(cursor, limit + 1, from, through);
+        var window = new AdminPageWindow(page, includeTotal, cursor, limit);
+        var rows = coupons.list(cursor, limit + 1, from, through, window.offset());
+        Long total = includeTotal ? coupons.count(from, through) : null;
         var items = List.copyOf(rows.subList(0, Math.min(limit, rows.size())));
-        return privateResponse(new Page(items, rows.size() > items.size() ? items.getLast().id() : null));
+        return privateResponse(new Page(items, rows.size() > items.size() ? items.getLast().id() : null, total));
     }
 
     @PostMapping("/admin/coupons")

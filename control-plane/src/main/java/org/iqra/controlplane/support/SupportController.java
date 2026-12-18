@@ -152,12 +152,14 @@ class SupportController {
                                 @RequestParam(required = false) String status,
                                 @RequestParam(required = false) Long reference,
                                 @RequestParam(required = false) String cursor,
-                                @RequestParam(defaultValue = "20") int limit) {
+                                @RequestParam(defaultValue = "20") int limit, @RequestParam(required = false) Integer page,
+                                @RequestParam(defaultValue = "false") boolean includeTotal,
+                                @RequestParam(required = false) java.time.LocalDate from,@RequestParam(required = false) java.time.LocalDate through) {
         requireStaff(request);
         if (kind != null && !Set.of("idea", "bug").contains(kind)) throw invalid();
         if (status != null && !StaffSupport.STATES.contains(status)) throw invalid();
         if (reference != null && reference < 1) throw invalid();
-        return ok(staff.list(kind, status, reference, cursor(cursor), size(limit)));
+        return ok(staff.list(kind, status, reference, cursor(cursor), size(limit),page,includeTotal,from,through));
     }
 
     @GetMapping("/admin/tickets/{id}")

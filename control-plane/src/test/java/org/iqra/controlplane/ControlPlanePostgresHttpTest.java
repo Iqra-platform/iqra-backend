@@ -379,6 +379,9 @@ class ControlPlanePostgresHttpTest {
         assertEquals("o•••@example.com", listed.path("items").get(0).path("maskedEmail").asText());
         assertFalse(listed.path("items").get(0).has("email"));
         assertTrue(listed.path("nextCursor").isNull());
+        var numbered = body(http.exchange(customersPath + "&page=1&includeTotal=true", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(1, numbered.path("total").asInt());
+        assertEquals(a, numbered.path("items").get(0).path("id").asText());
         String emailPath = "/admin/customers/" + a + "/email";
         var reason = json.createObjectNode().put("reason", "support");
         assertEquals(403, http.postForEntity(emailPath, new HttpEntity<>(reason, headers), JsonNode.class).getStatusCode().value());
@@ -391,6 +394,10 @@ class ControlPlanePostgresHttpTest {
         assertEquals(200, revealed.getStatusCode().value());
         assertEquals("one@example.com", body(revealed).path("email").asText());
         assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='customer.email.reveal' AND target_id=?", a));
+        var audit = body(http.exchange("/admin/audit?action=customer.email.reveal&targetId=" + a + "&page=1&includeTotal=true", HttpMethod.GET, new HttpEntity<>(ownerHeaders), JsonNode.class));
+        assertEquals(1, audit.path("total").asInt());
+        assertEquals("customer.email.reveal", audit.path("items").get(0).path("action").asText());
+        assertFalse(audit.path("items").get(0).has("before"));
         var lookup = json.createObjectNode().put("email", "ONE@example.com");
         assertEquals(403, http.postForEntity("/admin/customers/search", new HttpEntity<>(lookup, headers), JsonNode.class).getStatusCode().value());
         var matches = body(http.postForEntity("/admin/customers/search", new HttpEntity<>(lookup, ownerHeaders), JsonNode.class));
@@ -875,6 +882,9 @@ class ControlPlanePostgresHttpTest {
         assertEquals(5, refreshed.path("metrics").path("journalOps").asInt());
         assertEquals(1, refreshed.path("metrics").path("checkpointRequests").asInt());
         var activity = refreshed.path("metrics").path("activity");
+        assertEquals(2, activity.path("trend").size());
+        assertTrue(refreshed.path("metrics").path("attention").isObject());
+        assertTrue(refreshed.path("metrics").path("collections").isArray());
         assertEquals(1, activity.path("dau").asInt());
         assertEquals(1, activity.path("mau").asInt());
         assertEquals(1, activity.path("dauSubscribers").asInt());
@@ -993,6 +1003,9 @@ class ControlPlanePostgresHttpTest {
         headers.set("Cf-Access-Jwt-Assertion", "payment-owner");
         var listed = body(http.exchange("/admin/orders?orderId=" + order, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
         assertEquals("4900", listed.path("items").get(0).path("amountMinor").asText());
+        var filtered = body(http.exchange("/admin/orders?orderId=" + order + "&status=partial_refund&page=1&includeTotal=true", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(1, filtered.path("total").asInt());
+        assertEquals("partial_refund", filtered.path("items").get(0).path("status").asText());
         var scoped = body(http.exchange("/admin/orders?provider=sandbox&merchant=fixture-merchant&environment=test&providerRef=fixture-order",
                 HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
         assertEquals(order.toString(), scoped.path("items").get(0).path("id").asText());
