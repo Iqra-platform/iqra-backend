@@ -3,6 +3,7 @@ package org.iqra.controlplane;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -27,6 +28,8 @@ import liquibase.database.core.PostgresDatabase;
 import liquibase.database.jvm.JdbcConnection;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import org.iqra.controlplane.gateway.GatewayClient;
+import org.iqra.controlplane.admin.CouponService;
+import org.iqra.controlplane.admin.VerifiedPaymentLedger;
 import org.iqra.controlplane.security.ServiceSignatures;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -74,6 +77,8 @@ class ControlPlanePostgresHttpTest {
 
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate db;
+    @Autowired CouponService coupons;
+    @Autowired VerifiedPaymentLedger payments;
     @Autowired ObjectMapper json;
     @Autowired ServiceSignatures signatures;
     @MockitoBean GatewayClient gateway;
@@ -81,6 +86,8 @@ class ControlPlanePostgresHttpTest {
 
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry settings) {
+        settings.add("IQRA_COUPON_REDEMPTION_ENABLED", () -> true);
+        settings.add("IQRA_COUPON_HMAC_KEY", () -> Base64.getEncoder().encodeToString(new byte[32]));
         settings.add("iqra.plans.writes-enabled", () -> true);
         settings.add("CP_HMAC_KEY_v1", () -> KEY);
         settings.add("IQRA_DB_JDBC_URL", postgres::getJdbcUrl);
@@ -372,6 +379,23 @@ class ControlPlanePostgresHttpTest {
         assertEquals("o•••@example.com", listed.path("items").get(0).path("maskedEmail").asText());
         assertFalse(listed.path("items").get(0).has("email"));
         assertTrue(listed.path("nextCursor").isNull());
+        String emailPath = "/admin/customers/" + a + "/email";
+        var reason = json.createObjectNode().put("reason", "support");
+        assertEquals(403, http.postForEntity(emailPath, new HttpEntity<>(reason, headers), JsonNode.class).getStatusCode().value());
+        when(access.decode("customer-owner")).thenReturn(Jwt.withTokenValue("customer-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var ownerHeaders = new HttpHeaders();
+        ownerHeaders.setContentType(MediaType.APPLICATION_JSON);
+        ownerHeaders.set("Cf-Access-Jwt-Assertion", "customer-owner");
+        var revealed = http.postForEntity(emailPath, new HttpEntity<>(reason, ownerHeaders), JsonNode.class);
+        assertEquals(200, revealed.getStatusCode().value());
+        assertEquals("one@example.com", body(revealed).path("email").asText());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='customer.email.reveal' AND target_id=?", a));
+        var lookup = json.createObjectNode().put("email", "ONE@example.com");
+        assertEquals(403, http.postForEntity("/admin/customers/search", new HttpEntity<>(lookup, headers), JsonNode.class).getStatusCode().value());
+        var matches = body(http.postForEntity("/admin/customers/search", new HttpEntity<>(lookup, ownerHeaders), JsonNode.class));
+        assertEquals(a, matches.get(0).path("id").asText());
+        assertFalse(matches.get(0).has("email"));
         String subscriptionsPath = "/admin/customer-subscriptions?accountId=" + a + "&source=manual";
         var subscribed = body(http.exchange(subscriptionsPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
         assertEquals(1, subscribed.path("items").size());
@@ -800,6 +824,187 @@ class ControlPlanePostgresHttpTest {
 
     private static Connection owner() throws Exception {
         return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+    }
+
+    @Test
+    void adminUsageReportsAreSavedObservedAndDeduplicateDeniedAccounts() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada01";
+        String key = "usage-report-fixture";
+        LocalDate from = LocalDate.now(ZoneOffset.UTC).minusDays(3);
+        LocalDate through = from.plusDays(1);
+        long eventAt = from.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+        var first = daily(501, account, key).put("day", from.toString());
+        var second = daily(502, account, key).put("day", through.toString());
+        var denied = event(503, "limit.hit", account, key).put("at", eventAt)
+                .put("limit", "books.up.bytesPerDay").put("window", "day")
+                .put("value", 70).put("limitValue", 100).put("op", "book.upload");
+        var repeat = event(504, "limit.hit", account, key).put("at", eventAt + 1000)
+                .put("limit", "books.up.bytesPerDay").put("window", "day")
+                .put("value", 70).put("limitValue", 100).put("op", "book.upload");
+        assertEquals(200, send(create(500, account, key, "report@example.com"), first, second, denied, repeat).getStatusCode().value());
+        assertEquals(200, send(denied).getStatusCode().value());
+
+        when(access.decode("report-owner")).thenReturn(Jwt.withTokenValue("report-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", "report-owner");
+        String path = "/admin/reports/usage?from=" + from + "&through=" + through;
+        assertEquals(403, http.getForEntity(path, JsonNode.class).getStatusCode().value());
+        assertEquals(204, http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class).getStatusCode().value());
+        var refreshed = body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals("observed_only", refreshed.path("coverage").path("status").asText());
+        assertEquals(1, refreshed.path("metrics").path("observedAccounts").asInt());
+        assertEquals(2, refreshed.path("metrics").path("syncReadOperations").asInt());
+        var row = refreshed.path("metrics").path("observedDenials").get(0);
+        assertEquals(2, row.path("deniedOperations").asInt());
+        assertEquals(1, row.path("deniedAccounts").asInt());
+        assertFalse(row.has("reachedThreshold"));
+        assertEquals(refreshed, body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)));
+        assertEquals(refreshed, body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class)));
+    }
+
+    @Test
+    void couponsClampCalendarMonthsAndAllocateTheFinalClaimOnce() throws Exception {
+        String first = "b87f1ac5-cd00-4e72-8122-b5a60c4ada02";
+        String second = "b87f1ac5-cd00-4e72-8122-b5a60c4ada03";
+        assertEquals(200, send(create(510, first, "coupon-first", "first@example.com"),
+                create(511, second, "coupon-second", "second@example.com")).getStatusCode().value());
+
+        var now = Instant.parse("2027-01-31T09:00:00Z");
+        assertEquals(Instant.parse("2027-03-31T09:00:00Z"), CouponService.expiry(now, 2));
+        assertEquals(Instant.parse("2028-02-29T09:00:00Z"),
+                CouponService.expiry(Instant.parse("2028-01-31T09:00:00Z"), 1));
+        assertEquals(Instant.parse("2029-02-28T09:00:00Z"),
+                CouponService.expiry(Instant.parse("2028-02-29T09:00:00Z"), 12));
+        assertEquals(Instant.parse("2028-07-31T09:00:00Z"), CouponService.expiry(now, 18));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> CouponService.expiry(now, 0));
+        var campaign = coupons.create("owner@example.com", "FIXTURE-18", "Sample grant", "subscriber", 18,
+                now.plusSeconds(3600), 1, "Synthetic verification", now);
+
+        try (var pool = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<CouponService.Grant> claimA = () -> {
+                start.await();
+                try { return coupons.redeem(UUID.fromString(first), "fixture-18", now); }
+                catch (org.springframework.web.server.ResponseStatusException denied) { return null; }
+            };
+            java.util.concurrent.Callable<CouponService.Grant> claimB = () -> {
+                start.await();
+                try { return coupons.redeem(UUID.fromString(second), "FIXTURE-18", now); }
+                catch (org.springframework.web.server.ResponseStatusException denied) { return null; }
+            };
+            var a = pool.submit(claimA);
+            var b = pool.submit(claimB);
+            start.countDown();
+            var one = a.get();
+            var two = b.get();
+            assertTrue((one == null) != (two == null));
+            var winner = one != null ? one : two;
+            UUID account = UUID.fromString(one != null ? first : second);
+            assertEquals(winner, coupons.redeem(account, "FIXTURE-18", now));
+            assertEquals(1, scalar("SELECT count(*) FROM iqra.coupon_redemptions WHERE campaign_id=?", campaign.id()));
+            assertEquals(1, scalar("SELECT count(*) FROM iqra.entitlement_deliveries WHERE grant_id=? AND state='pending'", winner.id()));
+        }
+        var paused = coupons.setPaused("owner@example.com", campaign.id(), 2, true, "Synthetic pause");
+        assertTrue(paused.paused());
+        when(access.decode("coupon-owner")).thenReturn(Jwt.withTokenValue("coupon-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", "coupon-owner");
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        var invalid = json.createObjectNode().put("code", "FRACTIONAL-FIXTURE").put("label", "Fractional")
+                .put("planCode", "subscriber").put("durationMonths", 2.5).put("redemptionCap", 1)
+                .put("claimBefore", Instant.now().plusSeconds(3600).toString()).put("reason", "Invalid fixture");
+        assertEquals(400, http.postForEntity("/admin/coupons", new HttpEntity<>(invalid, headers), JsonNode.class)
+                .getStatusCode().value());
+        var campaigns = body(http.exchange("/admin/coupons", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertTrue(campaigns.path("items").isArray());
+        assertFalse(campaigns.toString().contains("FIXTURE-18"));
+        assertFalse(campaigns.toString().contains("code_digest"));
+    }
+
+    @Test
+    void verifiedSandboxPaymentEffectsAreIdempotentAndCurrencyBound() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada04";
+        assertEquals(200, send(create(520, account, "payment-fixture", "payment@example.com")).getStatusCode().value());
+        UUID order = UUID.randomUUID();
+        UUID attempt = UUID.randomUUID();
+        db.update("""
+                INSERT INTO iqra.billing_orders(id, account_id, plan_code, environment, currency, amount_minor)
+                VALUES (?, ?, 'subscriber', 'test', 'EGP', 4900)
+                """, order, UUID.fromString(account));
+        db.update("""
+                INSERT INTO iqra.billing_attempts(id, order_id, provider, merchant, environment, provider_order_ref)
+                VALUES (?, ?, 'sandbox', 'fixture-merchant', 'test', 'fixture-order')
+                """, attempt, order);
+        Instant now = Instant.now();
+        byte[] digest = new byte[32];
+        var capture = new VerifiedPaymentLedger.Event("sandbox", "fixture-merchant", "test", "event-capture",
+                digest, order, attempt, "capture-effect", "capture", "EGP", 4900, now);
+        assertTrue(payments.acceptTestEvent(capture));
+        assertFalse(payments.acceptTestEvent(capture));
+        assertFalse(payments.acceptTestEvent(new VerifiedPaymentLedger.Event("sandbox", "fixture-merchant", "test", "event-duplicate",
+                digest, order, attempt, "capture-effect", "capture", "EGP", 4900, now)));
+        var refund = new VerifiedPaymentLedger.Event("sandbox", "fixture-merchant", "test", "event-refund",
+                digest, order, attempt, "refund-effect", "refund", "EGP", 1000, now);
+        assertTrue(payments.acceptTestEvent(refund));
+        assertFalse(payments.acceptTestEvent(refund));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> payments.acceptTestEvent(
+                new VerifiedPaymentLedger.Event("sandbox", "fixture-merchant", "test", "event-over-refund",
+                        digest, order, attempt, "refund-too-large", "refund", "EGP", 4900, now)));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> payments.acceptTestEvent(
+                new VerifiedPaymentLedger.Event("sandbox", "fixture-merchant", "test", "event-currency",
+                        digest, order, attempt, "wrong-currency", "refund", "USD", 100, now)));
+        assertEquals(2, scalar("SELECT count(*) FROM iqra.billing_effects WHERE order_id=?", order));
+        assertEquals(403, http.getForEntity("/admin/orders", JsonNode.class).getStatusCode().value());
+        when(access.decode("payment-owner")).thenReturn(Jwt.withTokenValue("payment-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var headers = new HttpHeaders();
+        headers.set("Cf-Access-Jwt-Assertion", "payment-owner");
+        var listed = body(http.exchange("/admin/orders?orderId=" + order, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals("4900", listed.path("items").get(0).path("amountMinor").asText());
+        var scoped = body(http.exchange("/admin/orders?provider=sandbox&merchant=fixture-merchant&environment=test&providerRef=fixture-order",
+                HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(order.toString(), scoped.path("items").get(0).path("id").asText());
+        assertEquals(400, http.exchange("/admin/orders?providerRef=fixture-order", HttpMethod.GET,
+                new HttpEntity<>(headers), JsonNode.class).getStatusCode().value());
+        var details = body(http.exchange("/admin/orders/" + order, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals("fixture-order", details.path("attempts").get(0).path("providerOrderRef").asText());
+        assertEquals(2, details.path("effects").size());
+        assertFalse(details.toString().contains("payloadDigest"));
+    }
+
+    @Test
+    void readerCouponRedemptionRetriesDurableDeliveryWithoutASecondGrant() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada05";
+        String rk = "c".repeat(22);
+        assertEquals(200, send(create(530, account, rk, "claim@example.com")).getStatusCode().value());
+        var campaign = coupons.create("owner@example.com", "READER-FIXTURE-5", "Reader coupon", "subscriber", 5,
+                Instant.now().plusSeconds(3600), 2, "Synthetic verification", Instant.now());
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> failed = mock(java.net.http.HttpResponse.class);
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> applied = mock(java.net.http.HttpResponse.class);
+        when(failed.statusCode()).thenReturn(503);
+        when(applied.statusCode()).thenReturn(204);
+        when(gateway.send(eq("PUT"), eq("/internal/readers/" + rk + "/entitlement"), any(byte[].class)))
+                .thenReturn(failed, applied);
+        var code = json.createObjectNode().put("code", "READER-FIXTURE-5");
+        assertEquals(409, support("redeem-coupon", account, "d".repeat(22), code).getStatusCode().value());
+        var pending = body(support("redeem-coupon", account, rk, code));
+        assertEquals("pending", pending.path("status").asText());
+        var grant = UUID.fromString(pending.path("grantId").asText());
+        db.update("UPDATE iqra.entitlement_deliveries SET next_attempt_at=CURRENT_TIMESTAMP WHERE grant_id=?", grant);
+        var confirmed = body(support("redeem-coupon", account, rk, code));
+        assertEquals("applied", confirmed.path("status").asText());
+        assertEquals(pending.path("grantId"), confirmed.path("grantId"));
+        assertEquals("subscriber", db.queryForObject("SELECT plan_code FROM iqra.confirmed_coupon_access WHERE account_id=?", String.class, UUID.fromString(account)));
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.coupon_redemptions WHERE campaign_id=?", campaign.id()));
+        var command = org.mockito.ArgumentCaptor.forClass(byte[].class);
+        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.times(2)).send(eq("PUT"), eq("/internal/readers/" + rk + "/entitlement"), command.capture());
+        assertEquals(json.readTree(command.getAllValues().get(0)), json.readTree(command.getAllValues().get(1)));
+        assertEquals(account, json.readTree(command.getValue()).path("accountId").asText());
+        assertEquals(1, json.readTree(command.getValue()).path("revision").asInt());
     }
 
     private ObjectNode event(int number, String type, String account, String rk) {
