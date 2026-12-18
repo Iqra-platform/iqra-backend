@@ -109,6 +109,33 @@ class AdminUsageReportController {
                 java.sql.Timestamp.from(through.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant()));
         metrics.set("observedDenials", denials);
 
+        var measurements = json.createArrayNode();
+        db.query("""
+                WITH observed AS (
+                    SELECT account_id, sample->>'limitKey' AS limit_key, sample->>'plan' AS plan,
+                           threshold::integer AS threshold,
+                           (sample->'reached') @> jsonb_build_array(threshold::integer) AS reached
+                    FROM iqra.reader_usage_daily
+                    CROSS JOIN LATERAL jsonb_array_elements(measurements) AS sample
+                    CROSS JOIN LATERAL jsonb_array_elements_text(sample->'configured') AS threshold
+                    WHERE day BETWEEN ? AND ?
+                )
+                SELECT limit_key, threshold,
+                    count(DISTINCT account_id) AS observed,
+                    count(DISTINCT account_id) FILTER (WHERE reached) AS reached,
+                    count(DISTINCT account_id) FILTER (WHERE plan='subscriber') AS subscriber_observed,
+                    count(DISTINCT account_id) FILTER (WHERE plan='subscriber' AND reached) AS subscriber_reached,
+                    count(DISTINCT account_id) FILTER (WHERE plan='free') AS free_observed,
+                    count(DISTINCT account_id) FILTER (WHERE plan='free' AND reached) AS free_reached
+                FROM observed GROUP BY limit_key, threshold ORDER BY limit_key, threshold
+                """, row -> {
+            measurements.addObject().put("limitKey", row.getString("limit_key")).put("threshold", row.getInt("threshold"))
+                    .put("observedAccounts", row.getLong("observed")).put("reachedAccounts", row.getLong("reached"))
+                    .put("subscriberObserved", row.getLong("subscriber_observed")).put("subscriberReached", row.getLong("subscriber_reached"))
+                    .put("freeObserved", row.getLong("free_observed")).put("freeReached", row.getLong("free_reached"));
+        }, Date.valueOf(from), Date.valueOf(through));
+        metrics.set("settledThresholds", measurements);
+
         UUID id = UUID.randomUUID();
         db.update("""
                 INSERT INTO iqra.admin_report_snapshots

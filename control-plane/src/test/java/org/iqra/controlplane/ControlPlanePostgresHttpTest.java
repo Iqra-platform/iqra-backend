@@ -835,6 +835,10 @@ class ControlPlanePostgresHttpTest {
         long eventAt = from.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
         var first = daily(501, account, key).put("day", from.toString());
         var second = daily(502, account, key).put("day", through.toString());
+        first.putArray("measurements").addObject().put("limitKey", "books.up.bytesPerDay").put("plan", "free")
+                .putArray("configured").add(25).add(90);
+        ((ObjectNode) first.path("measurements").get(0)).putArray("reached").add(25);
+        second.set("measurements", first.path("measurements").deepCopy());
         var denied = event(503, "limit.hit", account, key).put("at", eventAt)
                 .put("limit", "books.up.bytesPerDay").put("window", "day")
                 .put("value", 70).put("limitValue", 100).put("op", "book.upload");
@@ -859,6 +863,12 @@ class ControlPlanePostgresHttpTest {
         assertEquals(2, row.path("deniedOperations").asInt());
         assertEquals(1, row.path("deniedAccounts").asInt());
         assertFalse(row.has("reachedThreshold"));
+        var thresholds = refreshed.path("metrics").path("settledThresholds");
+        assertEquals(2, thresholds.size());
+        assertEquals(25, thresholds.get(0).path("threshold").asInt());
+        assertEquals(1, thresholds.get(0).path("reachedAccounts").asInt());
+        assertEquals(1, thresholds.get(1).path("observedAccounts").asInt());
+        assertEquals(0, thresholds.get(1).path("reachedAccounts").asInt());
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class)));
         assertEquals(refreshed, body(http.exchange(path, HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class)));
     }
