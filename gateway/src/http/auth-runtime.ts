@@ -4,9 +4,11 @@ import { fromNamespace } from '../adapters/cloudflare/ledger/session-ledger';
 import { AccessJwt } from '../adapters/crypto/access-jwt';
 import { WebCrypto } from '../adapters/crypto/web-crypto';
 import { GoogleOAuth } from '../adapters/google/oauth';
+import { GoogleSyncDrive } from '../adapters/google/sync-drive';
 import { GoogleSignIn } from '../core/auth/google-sign-in';
 import { AuthHttp } from './auth';
 import { supportClient, type SupportEnv } from './support';
+import type { SyncShardsDrive, SyncShardsLedger } from './sync-shards';
 import { LedgerFailure } from '../core/types';
 
 export type AuthEnv = SupportEnv & {
@@ -28,7 +30,11 @@ export type AuthEnv = SupportEnv & {
   AUTH_JWT_AUDIENCE?: string;
 };
 
-export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
+export async function buildAuth(
+  env: AuthEnv,
+  googleFetch?: typeof fetch,
+  overrides?: { syncDrive?: SyncShardsDrive; accessToken?: SyncShardsLedger['googleAccessToken'] },
+) {
   if (env.AUTH_ENABLED !== 'true') return null;
   const namespace = env.READER_LEDGER;
   if (!namespace) throw new Error('Missing Reader Ledger binding');
@@ -69,7 +75,48 @@ export async function buildAuth(env: AuthEnv, googleFetch?: typeof fetch) {
     env.AUTH_JWT_ISSUER === 'https://iqra-gateway-dev.ibrahim0diab.workers.dev'
     ? androidAccessVerifier(env.DEV_ANDROID_ACCESS_AUD) : undefined;
   const reader = env.READING_SYNC_POC_READER_KEY;
-  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), support: supportClient(env, Date.now, fetch, async (identity) => {
+  const syncShards: { ledger: SyncShardsLedger; drive: SyncShardsDrive } = {
+    ledger: {
+      googleAccessToken: overrides?.accessToken ?? (async (identity) => {
+        const reply = await namespace.getByName(identity.rk).googleAccessToken(identity);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      }),
+      getSyncState: async (identity, ctx) => {
+        const reply = await namespace.getByName(identity.rk).getSyncState(identity, ctx);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      adoptShards: async (identity, listed) => {
+        const reply = await namespace.getByName(identity.rk).adoptShards(identity, listed);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      getShard: async (identity, name) => {
+        const reply = await namespace.getByName(identity.rk).getShard(identity, name);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      reserve: async (identity, ctx, op) => ledger.reserve(identity.rk, ctx, op),
+      commit: async (identity, ctx, resId, actual) => ledger.commit(identity.rk, ctx, resId, actual),
+      leaseShardWrite: async (identity, ctx, name, expectedRev, sizeBytes) => {
+        const reply = await namespace.getByName(identity.rk).leaseShardWrite(identity, ctx, name, expectedRev, sizeBytes);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      commitShardWrite: async (identity, ctx, input) => {
+        const reply = await namespace.getByName(identity.rk).commitShardWrite(identity, ctx, input);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      releaseShardLease: async (identity, name, leaseId) => {
+        const reply = await namespace.getByName(identity.rk).releaseShardLease(identity, name, leaseId);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+      },
+    },
+    drive: overrides?.syncDrive ?? new GoogleSyncDrive(googleFetch),
+  };
+  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, support: supportClient(env, Date.now, fetch, async (identity) => {
       const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;
