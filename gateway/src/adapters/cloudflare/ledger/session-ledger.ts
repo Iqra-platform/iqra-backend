@@ -9,7 +9,7 @@ export type SessionReference = { sid: string; iid: string; sub: string };
 export interface SessionLedger {
   signIn(rk: string, input: SignInInput): Promise<SessionResult>;
   refresh(rk: string, token: string, device: DeviceInfo): Promise<SessionResult>;
-  authorizeSupport?(rk: string, session: SessionReference, mutation: false | 'ticket' | 'inbox'): Promise<number | null>;
+  authorizeSupport?(rk: string, session: SessionReference, mutation: false | 'ticket' | 'inbox' | 'coupon'): Promise<number | null>;
   me(rk: string, session: SessionReference): Promise<MeView>;
   signOut(rk: string, session: SessionReference, all: boolean): Promise<void>;
   revokeDevice(rk: string, session: SessionReference, targetSid: string): Promise<void>;
