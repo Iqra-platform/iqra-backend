@@ -70,6 +70,99 @@ paths:
           description: Invalid filter
         '403':
           description: Requires owner or support role
+  /admin/customers/search:
+    post:
+      operationId: searchCustomerEmail
+      summary: Find observed accounts by exact email (owner only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+      responses:
+        '200':
+          description: Matching masked accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, maskedEmail]
+                  properties:
+                    id: {type: string, format: uuid}
+                    maskedEmail: {type: [string, 'null']}
+        '400':
+          description: Invalid email
+        '403':
+          description: Requires owner
+  /admin/customers/{id}/email:
+    post:
+      operationId: revealCustomerEmail
+      summary: Reveal an account email with an audited reason
+      parameters:
+      - &privateCustomerId
+        in: path
+        name: id
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, enum: [support, billing, identity-review]}
+      responses:
+        '200':
+          description: Private account email
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email]
+                properties:
+                  email: {type: [string, 'null']}
+        '400':
+          description: Invalid reason
+        '403':
+          description: Requires owner
+        '404':
+          description: Account unavailable
+  /admin/customers/{id}/usage:
+    get:
+      operationId: readAccountUsage
+      summary: Retrieve live metered account usage on demand
+      parameters:
+      - *privateCustomerId
+      responses:
+        '200':
+          description: UTC usage counters including reservations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accountId, asOf, today, week, month]
+                properties:
+                  accountId: {type: string, format: uuid}
+                  asOf: {type: integer}
+                  today: &privateUsageWindow
+                    type: object
+                    additionalProperties: {type: integer, minimum: 0}
+                  week: *privateUsageWindow
+                  month: *privateUsageWindow
+        '403':
+          description: Requires owner or support
+        '404':
+          description: Account unavailable
+        '503':
+          description: Gateway unavailable
   /admin/customer-subscriptions:
     get:
       operationId: listAdminCustomerSubscriptions

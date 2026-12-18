@@ -379,6 +379,23 @@ class ControlPlanePostgresHttpTest {
         assertEquals("o•••@example.com", listed.path("items").get(0).path("maskedEmail").asText());
         assertFalse(listed.path("items").get(0).has("email"));
         assertTrue(listed.path("nextCursor").isNull());
+        String emailPath = "/admin/customers/" + a + "/email";
+        var reason = json.createObjectNode().put("reason", "support");
+        assertEquals(403, http.postForEntity(emailPath, new HttpEntity<>(reason, headers), JsonNode.class).getStatusCode().value());
+        when(access.decode("customer-owner")).thenReturn(Jwt.withTokenValue("customer-owner").header("alg", "RS256")
+                .claim("email", "owner@example.com").build());
+        var ownerHeaders = new HttpHeaders();
+        ownerHeaders.setContentType(MediaType.APPLICATION_JSON);
+        ownerHeaders.set("Cf-Access-Jwt-Assertion", "customer-owner");
+        var revealed = http.postForEntity(emailPath, new HttpEntity<>(reason, ownerHeaders), JsonNode.class);
+        assertEquals(200, revealed.getStatusCode().value());
+        assertEquals("one@example.com", body(revealed).path("email").asText());
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.audit_log WHERE action='customer.email.reveal' AND target_id=?", a));
+        var lookup = json.createObjectNode().put("email", "ONE@example.com");
+        assertEquals(403, http.postForEntity("/admin/customers/search", new HttpEntity<>(lookup, headers), JsonNode.class).getStatusCode().value());
+        var matches = body(http.postForEntity("/admin/customers/search", new HttpEntity<>(lookup, ownerHeaders), JsonNode.class));
+        assertEquals(a, matches.get(0).path("id").asText());
+        assertFalse(matches.get(0).has("email"));
         String subscriptionsPath = "/admin/customer-subscriptions?accountId=" + a + "&source=manual";
         var subscribed = body(http.exchange(subscriptionsPath, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
         assertEquals(1, subscribed.path("items").size());
