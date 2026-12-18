@@ -82,8 +82,17 @@ CREATE TABLE iqra.coupon_redemptions (
     UNIQUE (campaign_id, account_id),
     FOREIGN KEY (grant_id, account_id) REFERENCES iqra.entitlement_grants(id, account_id)
 );
+CREATE VIEW iqra.confirmed_coupon_access AS
+SELECT DISTINCT ON (g.account_id) g.account_id,g.plan_code,g.expires_at
+FROM iqra.entitlement_grants g JOIN iqra.entitlement_deliveries d ON d.grant_id=g.id
+WHERE g.source='coupon' AND d.state='confirmed'
+  AND g.starts_at<=CURRENT_TIMESTAMP AND g.expires_at>CURRENT_TIMESTAMP
+  AND NOT EXISTS (SELECT 1 FROM iqra.entitlement_revocations r WHERE r.grant_id=g.id AND r.revoked_at<=CURRENT_TIMESTAMP)
+ORDER BY g.account_id,g.starts_at DESC,g.id DESC;
+GRANT SELECT ON iqra.confirmed_coupon_access TO iqra_app;
 GRANT SELECT, INSERT ON iqra.entitlement_grants, iqra.entitlement_revocations, iqra.coupon_redemptions TO iqra_app;
 GRANT SELECT, INSERT, UPDATE ON iqra.coupon_campaigns, iqra.entitlement_deliveries, iqra.account_entitlement_revisions TO iqra_app;
+--rollback DROP VIEW iqra.confirmed_coupon_access;
 --rollback DROP TABLE iqra.coupon_redemptions, iqra.coupon_campaigns, iqra.entitlement_deliveries, iqra.account_entitlement_revisions, iqra.entitlement_revocations, iqra.entitlement_grants;
 
 --changeset iqra:013-payment-ledger dbms:postgresql

@@ -30,14 +30,19 @@ class AdminCustomersController {
                  THEN left(a.email, 1) || '•••@' || split_part(a.email, '@', 2)
             END AS masked_email
             """;
-    private static final String CUSTOMER_FIELDS = "a.id AS account_id, a.created_at AS joined_at, a.plan_code AS account_plan, a.state, " + MASKED_EMAIL;
+    private static final String EFFECTIVE = "CASE WHEN a.plan_code='free' THEN COALESCE(c.plan_code,a.plan_code) ELSE a.plan_code END";
+    private static final String FROM_ACCOUNTS = " LEFT JOIN iqra.confirmed_coupon_access c ON c.account_id=a.id ";
+    private static final String CUSTOMER_FIELDS = "a.id AS account_id, a.created_at AS joined_at, " + EFFECTIVE
+            + " AS account_plan, a.state, " + MASKED_EMAIL
+            + ", CASE WHEN a.plan_code='free' AND c.plan_code IS NOT NULL THEN 'coupon' WHEN a.plan_code='free' THEN 'free' ELSE 'unknown' END AS access_source"
+            + ", CASE WHEN a.plan_code='free' THEN c.expires_at END AS access_expires_at";
     private final JdbcTemplate db;
 
     AdminCustomersController(JdbcTemplate db) {
         this.db = db;
     }
 
-    record Account(UUID id, Instant joinedAt, String planCode, String state, String maskedEmail) {}
+    record Account(UUID id, Instant joinedAt, String planCode, String state, String maskedEmail, String accessSource, Instant accessExpiresAt) {}
     record Subscription(UUID id, Account account, String planCode, String source, String status,
                         Instant startedAt, Instant periodEnd) {}
     record Page<T>(List<T> items, UUID nextCursor) {}
@@ -53,7 +58,7 @@ class AdminCustomersController {
             @RequestParam(defaultValue = "20") int limit) {
         requireStaff(request);
         var filters = new Filters("a.id", "a.created_at", accountId, plan, state, null, from, through, cursor, limit);
-        return privateResponse(fetchPage("SELECT " + CUSTOMER_FIELDS + " FROM iqra.accounts a",
+        return privateResponse(fetchPage("SELECT " + CUSTOMER_FIELDS + " FROM iqra.accounts a" + FROM_ACCOUNTS,
                 "a.id", filters, (row, index) -> account(row), Account::id));
     }
 
@@ -71,7 +76,7 @@ class AdminCustomersController {
         var filters = new Filters("s.id", "s.created_at", accountId, plan, state, source, from, through, cursor, limit);
         var sql = "SELECT " + CUSTOMER_FIELDS
                 + ", s.id, s.plan_code, s.source, s.status, s.created_at, s.current_period_end"
-                + " FROM iqra.subscriptions s JOIN iqra.accounts a ON a.id = s.account_id";
+                + " FROM iqra.subscriptions s JOIN iqra.accounts a ON a.id = s.account_id" + FROM_ACCOUNTS;
         return privateResponse(fetchPage(sql, "s.id", filters, (row, index) -> {
             var end = row.getTimestamp("current_period_end");
             return new Subscription(row.getObject("id", UUID.class), account(row), row.getString("plan_code"),
@@ -96,7 +101,7 @@ class AdminCustomersController {
             args.add(filters.account());
         }
         if (filters.plan() != null) {
-            sql.append(filters.order().equals("s.id") ? " AND s.plan_code = ?" : " AND a.plan_code = ?");
+            sql.append(filters.order().equals("s.id") ? " AND s.plan_code = ?" : " AND (" + EFFECTIVE + ") = ?");
             args.add(filters.plan());
         }
         if (filters.state() != null) {
@@ -131,8 +136,10 @@ class AdminCustomersController {
     }
 
     private static Account account(java.sql.ResultSet row) throws java.sql.SQLException {
+        var expires = row.getTimestamp("access_expires_at");
         return new Account(row.getObject("account_id", UUID.class), row.getTimestamp("joined_at").toInstant(),
-                row.getString("account_plan"), row.getString("state"), row.getString("masked_email"));
+                row.getString("account_plan"), row.getString("state"), row.getString("masked_email"),
+                row.getString("access_source"), expires == null ? null : expires.toInstant());
     }
 
     private static LocalDate date(String value) {

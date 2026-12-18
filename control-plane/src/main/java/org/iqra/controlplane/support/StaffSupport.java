@@ -37,20 +37,25 @@ class StaffSupport {
         return tickets.detailOf(tickets.ticket(null, id, false));
     }
 
-    record Customer(UUID accountId, Instant joinedAt, String planCode, String state) {}
+    record Customer(UUID accountId, Instant joinedAt, String planCode, String state, String accessSource, Instant accessExpiresAt) {}
     record Subscription(String planCode, String source, String status, Instant periodEnd) {}
     record CustomerDetail(UUID accountId, Instant joinedAt, String planCode, String state,
-                          List<Subscription> subscriptions, boolean hasMoreSubscriptions) {}
+                          List<Subscription> subscriptions, boolean hasMoreSubscriptions, String accessSource, Instant accessExpiresAt) {}
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public CustomerDetail customer(UUID ticket) {
         Customer customer = db.query("""
-                SELECT account.id, account.created_at, account.plan_code, account.state
+                SELECT account.id, account.created_at,
+                    CASE WHEN account.plan_code='free' THEN COALESCE(c.plan_code,account.plan_code) ELSE account.plan_code END AS plan_code, account.state,
+                    CASE WHEN account.plan_code='free' AND c.plan_code IS NOT NULL THEN 'coupon' WHEN account.plan_code='free' THEN 'free' ELSE 'unknown' END AS access_source,
+                    CASE WHEN account.plan_code='free' THEN c.expires_at END AS access_expires_at
                 FROM iqra.support_tickets ticket
                 JOIN iqra.accounts account ON ticket.account_id = account.id
+                LEFT JOIN iqra.confirmed_coupon_access c ON c.account_id=account.id
                 WHERE ticket.id = ? AND account.deleted_at IS NULL AND account.state <> 'deleting'
                 """, (row, index) -> new Customer(row.getObject("id", UUID.class),
-                row.getTimestamp("created_at").toInstant(), row.getString("plan_code"), row.getString("state")),
+                row.getTimestamp("created_at").toInstant(), row.getString("plan_code"), row.getString("state"),
+                row.getString("access_source"), row.getTimestamp("access_expires_at")==null ? null : row.getTimestamp("access_expires_at").toInstant()),
                 ticket).stream().findFirst().orElseThrow(() -> new SupportException(404, "not_found"));
         var recent = db.query("""
                 SELECT plan_code, source, status, current_period_end
@@ -62,7 +67,7 @@ class StaffSupport {
                             row.getString("status"), end == null ? null : end.toInstant());
                 }, customer.accountId());
         return new CustomerDetail(customer.accountId(), customer.joinedAt(), customer.planCode(), customer.state(),
-                List.copyOf(recent.subList(0, Math.min(20, recent.size()))), recent.size() > 20);
+                List.copyOf(recent.subList(0, Math.min(20, recent.size()))), recent.size() > 20, customer.accessSource(), customer.accessExpiresAt());
     }
 
     record Update(UUID id, String status, long revision) {}

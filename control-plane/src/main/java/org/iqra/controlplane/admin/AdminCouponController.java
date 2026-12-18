@@ -17,8 +17,9 @@ import org.springframework.web.server.ResponseStatusException;
 @Profile("service")
 class AdminCouponController {
     private final CouponService coupons;
+    private final CouponDelivery delivery;
 
-    AdminCouponController(CouponService coupons) { this.coupons = coupons; }
+    AdminCouponController(CouponService coupons, CouponDelivery delivery) { this.coupons = coupons; this.delivery = delivery; }
 
     record Page(List<CouponService.Campaign> items, UUID nextCursor) {}
     record Create(String code, String label, String planCode, JsonNode durationMonths,
@@ -49,6 +50,11 @@ class AdminCouponController {
         String actor = requireOwner(request);
         if (body.revision() == null || body.paused() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         return privateResponse(coupons.setPaused(actor, id, body.revision(), body.paused(), body.reason()));
+    }
+
+    @PostMapping("/admin/coupons/deliveries/retry")
+    ResponseEntity<CouponDelivery.RetrySummary> retry(HttpServletRequest request) {
+        return privateResponse(delivery.retryDue(2, requireOwner(request)));
     }
 
     private static boolean validInteger(JsonNode value) { return value != null && value.isIntegralNumber() && value.canConvertToInt() && value.asInt() > 0; }

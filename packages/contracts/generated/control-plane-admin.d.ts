@@ -94,6 +94,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/coupons/deliveries/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Owner retry of a bounded due entitlement delivery batch */
+        post: operations["retryCouponDeliveries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/orders": {
         parameters: {
             query?: never;
@@ -748,6 +765,10 @@ export interface operations {
                             planCode: string;
                             state: string;
                             maskedEmail: string | null;
+                            /** @enum {string} */
+                            accessSource?: "free" | "coupon" | "unknown";
+                            /** Format: date-time */
+                            accessExpiresAt?: string | null;
                         }[];
                         /** Format: uuid */
                         nextCursor: string | null;
@@ -808,6 +829,10 @@ export interface operations {
                                 planCode: string;
                                 state: string;
                                 maskedEmail: string | null;
+                                /** @enum {string} */
+                                accessSource?: "free" | "coupon" | "unknown";
+                                /** Format: date-time */
+                                accessExpiresAt?: string | null;
                             };
                             planCode: string;
                             /** @enum {string} */
@@ -1196,6 +1221,38 @@ export interface operations {
             };
         };
     };
+    retryCouponDeliveries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivery batch summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        examined: number;
+                        applied: number;
+                        pending: number;
+                        expired: number;
+                    };
+                };
+            };
+            /** @description Owner permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listPaymentOrders: {
         parameters: {
             query?: {
@@ -1205,6 +1262,11 @@ export interface operations {
                 through?: string;
                 accountId?: string;
                 orderId?: string;
+                provider?: string;
+                merchant?: string;
+                environment?: "test" | "live";
+                /** @description Exact order or attempt reference scoped to provider, merchant and environment */
+                providerRef?: string;
             };
             header?: never;
             path?: never;
@@ -1281,6 +1343,9 @@ export interface operations {
                             /** Format: uuid */
                             id: string;
                             provider: string;
+                            merchant: string;
+                            /** @enum {string} */
+                            environment: "test" | "live";
                             providerOrderRef: string | null;
                             providerAttemptRef: string | null;
                             /** Format: date-time */
@@ -2345,6 +2410,10 @@ export interface operations {
                             periodEnd: string | null;
                         }[];
                         hasMoreSubscriptions: boolean;
+                        /** @enum {string} */
+                        accessSource?: "free" | "coupon" | "unknown";
+                        /** Format: date-time */
+                        accessExpiresAt?: string | null;
                     };
                 };
             };

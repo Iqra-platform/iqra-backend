@@ -61,6 +61,8 @@ paths:
                         planCode: {type: string}
                         state: {type: string}
                         maskedEmail: {type: [string, 'null']}
+                        accessSource: {type: string, enum: [free, coupon, unknown]}
+                        accessExpiresAt: {type: [string, 'null'], format: date-time}
                   nextCursor: &customerNext
                     type: [string, 'null']
                     format: uuid
@@ -284,6 +286,25 @@ paths:
                 paused: {type: boolean}
                 reason: {type: string, maxLength: 500}
       responses: *couponResponse
+  /admin/coupons/deliveries/retry:
+    post:
+      operationId: retryCouponDeliveries
+      summary: Owner retry of a bounded due entitlement delivery batch
+      responses:
+        '200':
+          description: Delivery batch summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [examined, applied, pending, expired]
+                properties:
+                  examined: {type: integer}
+                  applied: {type: integer}
+                  pending: {type: integer}
+                  expired: {type: integer}
+        '403':
+          description: Owner permission required
   /admin/orders:
     get:
       operationId: listPaymentOrders
@@ -299,6 +320,19 @@ paths:
         - in: query
           name: orderId
           schema: {type: string, format: uuid}
+        - in: query
+          name: provider
+          schema: {type: string}
+        - in: query
+          name: merchant
+          schema: {type: string}
+        - in: query
+          name: environment
+          schema: {type: string, enum: [test, live]}
+        - in: query
+          name: providerRef
+          schema: {type: string}
+          description: Exact order or attempt reference scoped to provider, merchant and environment
       responses:
         '200':
           description: Order page with monetary values in exact minor-unit strings
@@ -344,10 +378,12 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, provider, providerOrderRef, providerAttemptRef, createdAt]
+                      required: [id, provider, merchant, environment, providerOrderRef, providerAttemptRef, createdAt]
                       properties:
                         id: {type: string, format: uuid}
                         provider: {type: string}
+                        merchant: {type: string}
+                        environment: {type: string, enum: [test, live]}
                         providerOrderRef: {type: [string, 'null']}
                         providerAttemptRef: {type: [string, 'null']}
                         createdAt: {type: string, format: date-time}
@@ -2110,6 +2146,8 @@ paths:
                           format: date-time
                   hasMoreSubscriptions:
                     type: boolean
+                  accessSource: {type: string, enum: [free, coupon, unknown]}
+                  accessExpiresAt: {type: [string, 'null'], format: date-time}
         "403":
           description: Staff access is required
         "404":

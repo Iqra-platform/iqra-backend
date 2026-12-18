@@ -89,6 +89,14 @@ public class CouponService {
         return db.queryForObject("SELECT * FROM iqra.coupon_campaigns WHERE id=?", (row, i) -> campaign(row), id);
     }
 
+    @Transactional
+    public Grant redeemAuthenticated(UUID accountId, String routingKey, String code, Instant now) {
+        var verified = db.query("SELECT id FROM iqra.accounts WHERE id=? AND rk=? AND identity_observed AND deleted_at IS NULL",
+                (row, index) -> row.getObject(1, UUID.class), accountId, routingKey);
+        if (verified.isEmpty()) throw unavailable();
+        return redeem(accountId, code, now);
+    }
+
     /** Invoked only with the authenticated account resolved by the trusted reader path. */
     @Transactional
     public Grant redeem(UUID accountId, String code, Instant now) {

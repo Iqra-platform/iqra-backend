@@ -86,6 +86,7 @@ class ControlPlanePostgresHttpTest {
 
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry settings) {
+        settings.add("IQRA_COUPON_REDEMPTION_ENABLED", () -> true);
         settings.add("IQRA_COUPON_HMAC_KEY", () -> Base64.getEncoder().encodeToString(new byte[32]));
         settings.add("iqra.plans.writes-enabled", () -> true);
         settings.add("CP_HMAC_KEY_v1", () -> KEY);
@@ -945,10 +946,48 @@ class ControlPlanePostgresHttpTest {
         headers.set("Cf-Access-Jwt-Assertion", "payment-owner");
         var listed = body(http.exchange("/admin/orders?orderId=" + order, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
         assertEquals("4900", listed.path("items").get(0).path("amountMinor").asText());
+        var scoped = body(http.exchange("/admin/orders?provider=sandbox&merchant=fixture-merchant&environment=test&providerRef=fixture-order",
+                HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertEquals(order.toString(), scoped.path("items").get(0).path("id").asText());
+        assertEquals(400, http.exchange("/admin/orders?providerRef=fixture-order", HttpMethod.GET,
+                new HttpEntity<>(headers), JsonNode.class).getStatusCode().value());
         var details = body(http.exchange("/admin/orders/" + order, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
         assertEquals("fixture-order", details.path("attempts").get(0).path("providerOrderRef").asText());
         assertEquals(2, details.path("effects").size());
         assertFalse(details.toString().contains("payloadDigest"));
+    }
+
+    @Test
+    void readerCouponRedemptionRetriesDurableDeliveryWithoutASecondGrant() throws Exception {
+        String account = "b87f1ac5-cd00-4e72-8122-b5a60c4ada05";
+        String rk = "c".repeat(22);
+        assertEquals(200, send(create(530, account, rk, "claim@example.com")).getStatusCode().value());
+        var campaign = coupons.create("owner@example.com", "READER-FIXTURE-5", "Reader coupon", "subscriber", 5,
+                Instant.now().plusSeconds(3600), 2, "Synthetic verification", Instant.now());
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> failed = mock(java.net.http.HttpResponse.class);
+        @SuppressWarnings("unchecked")
+        java.net.http.HttpResponse<byte[]> applied = mock(java.net.http.HttpResponse.class);
+        when(failed.statusCode()).thenReturn(503);
+        when(applied.statusCode()).thenReturn(204);
+        when(gateway.send(eq("PUT"), eq("/internal/readers/" + rk + "/entitlement"), any(byte[].class)))
+                .thenReturn(failed, applied);
+        var code = json.createObjectNode().put("code", "READER-FIXTURE-5");
+        assertEquals(409, support("redeem-coupon", account, "d".repeat(22), code).getStatusCode().value());
+        var pending = body(support("redeem-coupon", account, rk, code));
+        assertEquals("pending", pending.path("status").asText());
+        var grant = UUID.fromString(pending.path("grantId").asText());
+        db.update("UPDATE iqra.entitlement_deliveries SET next_attempt_at=CURRENT_TIMESTAMP WHERE grant_id=?", grant);
+        var confirmed = body(support("redeem-coupon", account, rk, code));
+        assertEquals("applied", confirmed.path("status").asText());
+        assertEquals(pending.path("grantId"), confirmed.path("grantId"));
+        assertEquals("subscriber", db.queryForObject("SELECT plan_code FROM iqra.confirmed_coupon_access WHERE account_id=?", String.class, UUID.fromString(account)));
+        assertEquals(1, scalar("SELECT count(*) FROM iqra.coupon_redemptions WHERE campaign_id=?", campaign.id()));
+        var command = org.mockito.ArgumentCaptor.forClass(byte[].class);
+        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.times(2)).send(eq("PUT"), eq("/internal/readers/" + rk + "/entitlement"), command.capture());
+        assertEquals(json.readTree(command.getAllValues().get(0)), json.readTree(command.getAllValues().get(1)));
+        assertEquals(account, json.readTree(command.getValue()).path("accountId").asText());
+        assertEquals(1, json.readTree(command.getValue()).path("revision").asInt());
     }
 
     private ObjectNode event(int number, String type, String account, String rk) {
