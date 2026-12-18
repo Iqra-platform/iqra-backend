@@ -38,6 +38,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/internal/readers/{rk}/entitlement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Apply an authoritative versioned reader entitlement */
+        put: operations["setReaderEntitlement"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/internal/readers/{rk}/usage/{accountId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read metered counters for a specific account generation */
+        get: operations["readCustomerUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/internal/readers/{rk}/limits": {
         parameters: {
             query?: never;
@@ -319,6 +353,93 @@ export interface operations {
             400: components["responses"]["Error400"];
             401: components["responses"]["Error401"];
             403: components["responses"]["Error403"];
+        };
+    };
+    setReaderEntitlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rk: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    accountId: string;
+                    revision: number;
+                    /** @enum {string} */
+                    plan: "free" | "subscriber";
+                    until: number | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Snapshot applied or exact revision already applied */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            /** @description Older or conflicting entitlement snapshot */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        error: "conflict";
+                        revision: number;
+                    };
+                };
+            };
+        };
+    };
+    readCustomerUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rk: string;
+                accountId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description UTC usage counters including reservations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        accountId: string;
+                        asOf: number;
+                        today: {
+                            [key: string]: number;
+                        };
+                        week: {
+                            [key: string]: number;
+                        };
+                        month: {
+                            [key: string]: number;
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
         };
     };
     setReaderLimits: {

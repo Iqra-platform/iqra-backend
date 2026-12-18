@@ -89,6 +89,49 @@ paths:
           $ref: '#/components/responses/Error401'
         '403':
           $ref: '#/components/responses/Error403'
+  /internal/support/redeem-coupon:
+    post:
+      operationId: redeemAuthenticatedCoupon
+      summary: Redeem and request delivery for a trusted Gateway reader identity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accountId, rk, input]
+              properties:
+                accountId: {type: string, format: uuid}
+                rk: {type: string, minLength: 1, maxLength: 128}
+                input:
+                  type: object
+                  additionalProperties: false
+                  required: [code]
+                  properties:
+                    code: {type: string, minLength: 3, maxLength: 64, writeOnly: true}
+      responses:
+        '200':
+          description: Durable claim with entitlement delivery state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grantId, expiresAt, status]
+                properties:
+                  grantId: {type: string, format: uuid}
+                  expiresAt: {type: string, format: date-time}
+                  status: {type: string, enum: [applied, pending, expired]}
+        '400':
+          description: Invalid input
+        '401':
+          description: Signed internal request required
+        '404':
+          description: Feature unavailable
+        '409':
+          description: Coupon unavailable
+        '503':
+          description: Temporarily unavailable
   /internal/support/create:
     post:
       operationId: createReaderTicket

@@ -4,13 +4,14 @@ import { canonicalServiceRequest, serviceKey, toHex } from '../adapters/crypto/s
 
 import { devCloudRun, devCloudRunTimeoutMs, devFixtureAccounts, type CloudRunEnv } from '../adapters/google/cloud-run';
 
-export type SupportAction = 'list' | 'detail' | 'create' | 'follow-up' | 'inbox' | 'read-inbox' | 'preferences' | 'set-preferences';
+export type SupportAction = 'list' | 'detail' | 'create' | 'follow-up' | 'inbox' | 'read-inbox' | 'preferences' | 'set-preferences' | 'redeem-coupon';
 export type SupportIdentity = SessionReference & { rk: string };
 type Registration = (identity: SupportIdentity) => Promise<GatewayEvent | null>;
 type SupportClient = (action: SupportAction, identity: SupportIdentity, input: Record<string, unknown>) => Promise<Response>;
 
 export type SupportEnv = CloudRunEnv & {
   SUPPORT_ENABLED?: string;
+  COUPONS_ENABLED?: string;
   DEV_SUPPORT_FIXTURE_ACCOUNT_IDS?: string;
   DEV_SUPPORT_AUTO_PROJECT?: string;
   SUPPORT_HMAC_KEY_v1?: string;
@@ -25,6 +26,7 @@ const ticketCollection = '/v1/me/tickets';
 export const maxSupportBytes = 24 * 1024;
 
 export function supportAction(path: string, method: string): { action: SupportAction; id?: string } | undefined {
+  if (path === '/v1/me/coupons/redeem' && method === 'POST') return { action: 'redeem-coupon' };
   if (path === '/v1/me/notifications' && method === 'GET') return { action: 'inbox' };
   if (path === '/v1/me/notifications/read' && method === 'POST') return { action: 'read-inbox' };
   if (path === '/v1/me/notifications/preferences') {
@@ -76,6 +78,7 @@ export function supportClient(env: SupportEnv, now = Date.now, network: typeof f
   }
 
   return async (action, identity, input) => {
+    if (action === 'redeem-coupon' && env.COUPONS_ENABLED !== 'true') return Response.json({ error: 'not_found' }, { status: 404 });
     if (fixtures && !fixtures.has(identity.sub)) return Response.json({ error: 'not_found' }, { status: 404 });
     if (autoProject && !projected.has(identity.sub)) {
       const event = await registration!(identity);

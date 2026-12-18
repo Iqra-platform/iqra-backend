@@ -157,6 +157,12 @@ export function migrate(storage: DurableObjectStorage) {
         CREATE TABLE IF NOT EXISTS blocked_grant_revocation (
           id INTEGER PRIMARY KEY CHECK (id = 1), attempts INTEGER NOT NULL, next_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS entitlement_snapshot (
+          account_id TEXT PRIMARY KEY,
+          revision INTEGER NOT NULL CHECK (revision > 0),
+          plan TEXT NOT NULL CHECK (plan IN ('free','subscriber')),
+          plan_until INTEGER
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS admin_deliveries (
           id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
         ) WITHOUT ROWID;
