@@ -51,7 +51,7 @@ export class BudgetLimitFailure extends LedgerFailure {
 export class SqliteUsage {
   constructor(private readonly sql: SqlStorage) {}
 
-  reserve(op: CostedOp, installId: string, now: number, limit: LimitValue, thresholds: readonly number[] = [], plan?: Plan): Reservation {
+  reserve(op: CostedOp, installId: string, now: number, limit: LimitValue, thresholds: readonly number[] = [], plan?: Plan, measurementLimit: LimitValue = limit): Reservation {
     const date = utcDay(now);
     const minute = Math.floor(now / minuteMs);
     const nextDay = Date.parse(date) + dayMs;
@@ -118,7 +118,7 @@ export class SqliteUsage {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `, resId, date, minute, installId, op.kind, estimate.driveUnits, estimate.bytes, restore?.window_start ?? null);
     if (plan && observations.length) {
-      const policy: MeasurementPolicy = { plan, thresholds: [...thresholds], observations: observations.map(({ key, limitValue, window }) => ({ key, limitValue, window })) };
+      const policy: MeasurementPolicy = { plan, thresholds: [...thresholds], observations: observations.map(({ key, window }) => ({ key, limitValue: measurementLimit(key), window })) };
       this.sql.exec('INSERT INTO usage_measurement_reservations (id, policy) VALUES (?, ?)', resId, JSON.stringify(policy));
     }
     return { resId, estimate: { ...estimate } };

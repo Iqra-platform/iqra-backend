@@ -39,6 +39,13 @@ export const limits = {
   'ladder.suspendHours': integer('hours', 1, 2160, 72),
   'ladder.medianDriveUnits': integer('Drive quota units', 0, 325_000, 5_000),
   'ladder.medianDownBytes': integer('bytes', 0, 10_000_000_000, 100_000_000),
+  // Extra allowance above the nominal plan limit. Per-minute and restore safety windows stay strict.
+  'usage.overage.drive.unitsPerDay': integer('percent', 0, 100, 0),
+  'usage.overage.sync.writes.perDay': integer('percent', 0, 100, 0),
+  'usage.overage.books.down.bytesPerDay': integer('percent', 0, 100, 0),
+  'usage.overage.books.down.bytesPer7Days': integer('percent', 0, 100, 0),
+  'usage.overage.books.up.bytesPerDay': integer('percent', 0, 100, 0),
+  'usage.overage.calendar.callsPerDay': integer('percent', 0, 100, 0),
   'usage.thresholds': {
     type: 'integer[]', unit: 'percent', min: 1, max: 100,
     defaults: { free: [25, 50, 75, 90, 100], subscriber: [25, 50, 75, 90, 100] },

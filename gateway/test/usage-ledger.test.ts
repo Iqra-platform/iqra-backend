@@ -349,3 +349,15 @@ it('records only settled usage under the policy captured at reservation', async 
     ]);
   }));
 });
+
+it('allows explicit per-plan overage while measuring the nominal threshold', async () => {
+  const { rk, ledger, stub, a } = await fixture();
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec("INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('books.down.bytesPerDay','100','test','test',0), ('usage.overage.books.down.bytesPerDay','50','test','test',0)");
+  });
+  const held = await ledger.reserve(rk, a.ctx, download(125, 0));
+  await ledger.commit(rk, a.ctx, held.resId, { driveUnits: 0, bytes: 125 });
+  const report = await runInDurableObject(stub, (_instance, state) => new SqliteUsage(state.storage.sql).report(utcDay(Date.now())));
+  expect(report.measurements?.find(row => row.limitKey === 'books.down.bytesPerDay')?.reached).toContain(100);
+  await expect(ledger.reserve(rk, a.ctx, download(26, 0))).rejects.toMatchObject({ detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' } });
+});

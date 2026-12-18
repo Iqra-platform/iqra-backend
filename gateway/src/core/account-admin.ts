@@ -5,6 +5,7 @@ import type { AccountState, Plan } from './types';
 export type ReaderCommand =
   | { kind: 'plan'; plan: Plan; until: number | null }
   | { kind: 'entitlement'; accountId: string; revision: number; plan: Plan; until: number | null }
+  | { kind: 'access'; accountId: string; revision: number; blocked: boolean }
   | { kind: 'state'; state: Extract<AccountState, 'active' | 'suspended' | 'blocked'>; until: number | null; reason: string }
   | { kind: 'limits'; overrides: Partial<Record<LimitKey, LimitValue>>; reason: string }
   | { kind: 'sessions/revoke' };
@@ -30,6 +31,12 @@ export function parseReaderCommand(action: string, body: unknown, now: number): 
         || (value.plan === 'free' && value.until !== null)) return null;
       return { kind: action, accountId: value.accountId, revision: value.revision, plan: value.plan, until: value.until };
     }
+    case 'access':
+      if (Object.keys(value).length !== 3 || typeof value.accountId !== 'string'
+        || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.accountId)
+        || typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision <= 0
+        || typeof value.blocked !== 'boolean') return null;
+      return { kind: action, accountId: value.accountId, revision: value.revision, blocked: value.blocked };
     case 'state':
       if (Object.keys(value).some(key => key !== 'state' && key !== 'until' && key !== 'reason')
         || (value.state !== 'active' && value.state !== 'suspended' && value.state !== 'blocked')
