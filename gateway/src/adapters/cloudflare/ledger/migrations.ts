@@ -163,6 +163,11 @@ export function migrate(storage: DurableObjectStorage) {
           plan TEXT NOT NULL CHECK (plan IN ('free','subscriber')),
           plan_until INTEGER
         ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS admin_access_snapshot (
+          account_id TEXT PRIMARY KEY,
+          revision INTEGER NOT NULL CHECK (revision > 0),
+          blocked INTEGER NOT NULL CHECK (blocked IN (0,1))
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS admin_deliveries (
           id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
         ) WITHOUT ROWID;

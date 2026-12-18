@@ -13,8 +13,7 @@ export const maxDynamicPlans = 16;
 const validDynamicCode = (code: string) => /^[a-z][a-z0-9_]{1,39}$/.test(code)
   && !['all', 'constructor', 'prototype', 'tostring', 'valueof', 'hasownproperty', 'isprototypeof',
     'propertyisenumerable', 'tolocalestring'].includes(code);
-const fullDynamicLimits = (value: PlanLimits) => Object.keys(value).length === configurablePlanKeys.length
-  && configurablePlanKeys.every(key => Object.hasOwn(value, key));
+const fullDynamicLimits = (value: PlanLimits) => configurablePlanKeys.every(key => key.startsWith('usage.overage.') || Object.hasOwn(value, key));
 
 export type ControlPatch = {
   controlRevision?: number;

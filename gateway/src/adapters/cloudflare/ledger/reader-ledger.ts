@@ -576,7 +576,12 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   private budgetLimit(account: Account, key: LimitKey, now: number, settings: ControlSnapshot) {
     const normal = this.numericLimit(account.plan, key, now, settings);
-    return account.state === 'throttled' ? Math.floor(normal / 2) : normal;
+    if (account.state === 'throttled') return Math.floor(normal / 2);
+    const overage = ('usage.overage.' + key) as LimitKey;
+    if (!Object.hasOwn(limits, overage)) return normal;
+    const definition = limits[key];
+    if (definition.type !== 'integer') return normal;
+    return Math.min(definition.max, Math.floor(normal * (100 + this.numericLimit(account.plan, overage, now, settings)) / 100));
   }
 
   private featureDenied(account: Account, feature: SwitchKey | undefined, settings: ControlSnapshot, now: number) {
@@ -655,14 +660,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       const now = Date.now();
       const account = this.account();
       if (!account || account.state === 'deleting' || (delivery.signedAt + 1) * 1000 <= account.created_at) return fail('not_found');
-      if (command.kind === 'entitlement' && command.accountId !== account.account_id) return fail('not_found');
+      if ((command.kind === 'entitlement' || command.kind === 'access') && command.accountId !== account.account_id) return fail('not_found');
       this.sql.exec('DELETE FROM admin_deliveries WHERE expires_at < ?', delivery.now);
       if (command.kind === 'plan') {
         const managed = this.sql.exec<{ revision: number }>('SELECT revision FROM entitlement_snapshot WHERE account_id=?', account.account_id).toArray()[0];
         // A managed account never acknowledges an unversioned plan change.
         if (managed) return { ok: false, error: { code: 'conflict', rev: managed.revision } };
       }
-      if (command.kind !== 'entitlement' && this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
+      if (command.kind !== 'entitlement' && command.kind !== 'access' && this.sql.exec('SELECT 1 FROM admin_deliveries WHERE id=?', delivery.id).toArray().length) {
         return { ok: true, data: { accountId: account.account_id } };
       }
       switch (command.kind) {
@@ -685,6 +690,25 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
           this.sql.exec('UPDATE account SET plan=?, plan_until=? WHERE id=1', command.plan, command.until);
           break;
         }
+        case 'access': {
+          const previous = this.sql.exec<{ revision: number; blocked: number }>(
+            'SELECT revision, blocked FROM admin_access_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+          if (previous && command.revision <= previous.revision) {
+            if (command.revision === previous.revision && Number(command.blocked) === previous.blocked) {
+              return { ok: true, data: { accountId: account.account_id } };
+            }
+            return { ok: false, error: { code: 'conflict', rev: previous.revision } };
+          }
+          this.sql.exec(
+            'INSERT INTO admin_access_snapshot(account_id, revision, blocked) VALUES (?,?,?) ON CONFLICT(account_id) DO UPDATE SET revision=excluded.revision, blocked=excluded.blocked',
+            account.account_id, command.revision, Number(command.blocked));
+          const updated = this.account()!;
+          if (updated.state !== account.state) {
+            this.protection.enqueue(account, now, { kind: 'account.state', from: account.state, to: updated.state,
+              until: updated.state_until, reason: 'admin_access' });
+          }
+          break;
+        }
         case 'limits':
           for (const [key, value] of Object.entries(command.overrides)) {
             this.sql.exec(`INSERT INTO overrides (key,value,reason,set_by,set_at,expires_at) VALUES (?,?,?,'control-plane',?,NULL)
@@ -692,7 +716,9 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
               set_at=excluded.set_at, expires_at=NULL`, key, JSON.stringify(value), command.reason, now);
           }
           break;
-        case 'state':
+        case 'state': {
+          const managed = this.sql.exec<{ revision: number }>('SELECT revision FROM admin_access_snapshot WHERE account_id=?', account.account_id).toArray()[0];
+          if (managed) return { ok: false, error: { code: 'conflict', rev: managed.revision } };
           if (command.state === 'blocked') {
             if (!this.maintenance && this.sql.exec('SELECT 1 FROM google_grant').toArray().length) return fail('busy');
             this.revokeAdminSessions(now);
@@ -705,6 +731,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
               until: command.until, reason: command.reason });
           }
           break;
+        }
         case 'sessions/revoke':
           this.revokeAdminSessions(now);
           break;
@@ -758,9 +785,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   private account() {
     return this.sql.exec<Account>(
-      `SELECT account_id, rk, email, name, picture, created_at,
-        CASE WHEN plan_until <= ? THEN 'free' ELSE plan END AS plan, state, state_until, state_reason,
-        ladder_hour, ladder_events, flagged_at FROM account WHERE id = 1`,
+      `SELECT a.account_id, rk, email, name, picture, created_at,
+        CASE WHEN plan_until <= ? THEN 'free' ELSE plan END AS plan,
+        CASE WHEN hold.blocked=1 AND a.state<>'deleting' THEN 'blocked' ELSE a.state END AS state,
+        CASE WHEN hold.blocked=1 AND a.state<>'deleting' THEN NULL ELSE a.state_until END AS state_until,
+        CASE WHEN hold.blocked=1 AND a.state<>'deleting' THEN 'admin_access' ELSE a.state_reason END AS state_reason,
+        ladder_hour, ladder_events, flagged_at FROM account a
+        LEFT JOIN admin_access_snapshot hold ON hold.account_id=a.account_id WHERE a.id=1`,
       Date.now(),
     ).toArray()[0];
   }
