@@ -1,0 +1,48 @@
+name: Deploy Gateway Dev
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'gateway/**'
+      - 'packages/**'
+      - '.github/workflows/deploy-gateway-dev.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-gateway-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '9ecb84d067d54416d92b9a1d83da8ed1' }}
+      CLOUDFLARE_WORKER_NAME: iqra-gateway-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Bundle Gateway Dev
+        working-directory: gateway
+        run: npx wrangler deploy --env dev --dry-run --outdir dist-dev
+      - name: Deploy new version preserving live bindings and secrets
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        env:
+          DEPLOY_MESSAGE: "CI deploy develop ${{ github.sha }}"
+        run: node gateway/scripts/deploy-dev-version.mjs gateway/dist-dev
+      - name: Skip deploy when Cloudflare token secret is not configured
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: |
+          echo "### Gateway Dev deploy skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "Add the \`CLOUDFLARE_API_TOKEN\` repository secret (with Workers Scripts: Edit) to enable automatic deploys on push to \`develop\`." >> "$GITHUB_STEP_SUMMARY"
