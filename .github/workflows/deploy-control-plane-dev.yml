@@ -1,0 +1,79 @@
+name: Deploy Control Plane Dev
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'control-plane/**'
+      - 'packages/contracts/**'
+      - '.github/workflows/deploy-control-plane-dev.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-control-plane-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      GCP_PROJECT_ID: iqra-control-plane-dev
+      GCP_REGION: europe-west3
+      CLOUD_RUN_SERVICE: control-plane-dev
+      GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+      GCP_DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      GCP_CONTROL_PLANE_DEV_IMAGE: ${{ vars.GCP_CONTROL_PLANE_DEV_IMAGE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/wrapper-validation@v4
+      - name: Test control-plane
+        working-directory: control-plane
+        run: ./gradlew test
+      - name: Skip deploy when GCP WIF variables are not configured
+        if: env.GCP_WIF_PROVIDER == '' || env.GCP_DEPLOY_SERVICE_ACCOUNT == ''
+        run: |
+          echo "### Control Plane Dev deploy skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "Set repository variables \`GCP_WIF_PROVIDER\` and \`GCP_DEPLOY_SERVICE_ACCOUNT\` (and optionally \`GCP_CONTROL_PLANE_DEV_IMAGE\`) to enable automatic Cloud Run Dev deploys on push to \`develop\`." >> "$GITHUB_STEP_SUMMARY"
+      - name: Authenticate to Google Cloud
+        if: env.GCP_WIF_PROVIDER != '' && env.GCP_DEPLOY_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WIF_PROVIDER }}
+          service_account: ${{ env.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      - name: Set up gcloud
+        if: env.GCP_WIF_PROVIDER != '' && env.GCP_DEPLOY_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/setup-gcloud@v2
+      - name: Build, push, and deploy control-plane-dev
+        if: env.GCP_WIF_PROVIDER != '' && env.GCP_DEPLOY_SERVICE_ACCOUNT != ''
+        run: |
+          set -euo pipefail
+          IMAGE_REPO="${GCP_CONTROL_PLANE_DEV_IMAGE}"
+          if [ -z "${IMAGE_REPO}" ]; then
+            CURRENT_IMAGE="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" \
+              --project="${GCP_PROJECT_ID}" \
+              --region="${GCP_REGION}" \
+              --format="value(spec.template.spec.containers[0].image)" \
+              --quiet)"
+            IMAGE_REPO="${CURRENT_IMAGE%@*}"
+            IMAGE_REPO="${IMAGE_REPO%:*}"
+          fi
+          REGISTRY_HOST="${IMAGE_REPO%%/*}"
+          gcloud auth configure-docker "${REGISTRY_HOST}" --quiet
+          TAGGED="${IMAGE_REPO}:${GITHUB_SHA}"
+          docker build -f control-plane/Dockerfile -t "${TAGGED}" .
+          docker push "${TAGGED}"
+          DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${TAGGED}")"
+          gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --project="${GCP_PROJECT_ID}" \
+            --region="${GCP_REGION}" \
+            --image="${DIGEST}" \
+            --no-allow-unauthenticated \
+            --quiet
