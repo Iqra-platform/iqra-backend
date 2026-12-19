@@ -7,7 +7,7 @@ import { DriveBooksFailure, type DownloadResult, type FileMetadata } from '../ad
 
 export type BooksDrive = {
   ensureBooksFolder(token: GoogleToken, cachedId?: string | null): Promise<string>;
-  startResumableUpload(token: GoogleToken, input: StartUploadRequest & { folderId?: string }): Promise<{ uploadUrl: string }>;
+  startResumableUpload(token: GoogleToken, input: StartUploadRequest & { folderId?: string; origin?: string }): Promise<{ uploadUrl: string }>;
   getFileMetadata(token: GoogleToken, fileId: string): Promise<FileMetadata | null>;
   downloadFile(token: GoogleToken, fileId: string, rangeHeader?: string | null): Promise<DownloadResult>;
   deleteFile(token: GoogleToken, fileId: string): Promise<'deleted' | 'not_found'>;
@@ -63,8 +63,10 @@ export async function handleBooks(
         if (folderId !== cached) await ledger.setBooksFolder(identity, folderId);
       }
       let session: { uploadUrl: string };
+      const uploadOrigin = request.headers.get('Origin')
+        ?? (request.headers.get('Iqra-Native-Client') === 'android' ? 'https://localhost' : undefined);
       try {
-        session = await drive.startResumableUpload(token, { ...body, folderId });
+        session = await drive.startResumableUpload(token, { ...body, folderId, origin: uploadOrigin });
       } catch (error) {
         await ledger.commit(identity, ctx, reservation.resId, { driveUnits: 50, bytes: 0 }).catch(() => undefined);
         throw error;
