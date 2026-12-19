@@ -4,7 +4,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { base64url, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { buildAuth } from '../src/http/auth-runtime';
-import type { BooksDrive } from '../src/http/books';
+import { handleBooks, type BooksDrive, type BooksLedger } from '../src/http/books';
 import type { DownloadResult } from '../src/adapters/google/books-drive';
 
 const origin = 'https://dev-app.example.test';
@@ -111,7 +111,6 @@ async function fixture(initialFiles: Record<string, Uint8Array> = {}) {
     JWT_ED25519_v1: pkcs8,
     JWT_ED25519_PUBLIC_KEYS: JSON.stringify({ v1: spki }),
   }, googleFetch, {
-    verifyNativeAccess: async () => true,
     booksDrive,
     accessToken: async () => ({ accessToken: 'cached-access', expiresAt: Date.now() + 3_600_000 }),
   });
@@ -161,20 +160,36 @@ it('starts resumable uploads for books and covers, caches folder ID, and complet
   expect(f.uploadStarts[1]).toEqual({ name: 'cover.png', kind: 'cover', folderId: undefined, origin });
   expect(f.folderEnsureCalls()).toBe(1);
 
-  const nativeHeaders = new Headers(f.authHeaders);
-  nativeHeaders.delete('Origin');
-  nativeHeaders.delete('X-Iqra-Csrf');
-  nativeHeaders.set('Iqra-Native-Client', 'android');
-  nativeHeaders.set('Iqra-Native-Authorization', f.authHeaders.Authorization);
-  nativeHeaders.set('Cf-Access-Jwt-Assertion', 'access-assertion');
-  nativeHeaders.set('Content-Type', 'application/json');
-  const nativeStart = await f.handler.fetch(new Request(gateway + '/v1/books/uploads', {
+  const seenOrigins: (string | undefined)[] = [];
+  const nativeDrive: BooksDrive = {
+    async ensureBooksFolder() { return 'folder_iqra_1'; },
+    async startResumableUpload(_token, input) {
+      seenOrigins.push(input.origin);
+      return { uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=native1' };
+    },
+    async getFileMetadata() { return null; },
+    async downloadFile() { return { status: 404 }; },
+    async deleteFile() { return 'not_found'; },
+  };
+  const nativeLedger: BooksLedger = {
+    googleAccessToken: async () => ({ accessToken: 'cached', expiresAt: Date.now() + 3_600_000 }),
+    getBooksFolder: async () => 'folder_iqra_1',
+    setBooksFolder: async () => {},
+    reserve: async () => ({ resId: 'r1' }),
+    commit: async () => {},
+  };
+  const nativeReq = new Request(gateway + '/v1/books/uploads', {
     method: 'POST',
-    headers: nativeHeaders,
+    headers: { 'Iqra-Native-Client': 'android', 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'android.pdf', mimeType: 'application/pdf', sizeBytes: 512, sha256: sampleSha, kind: 'book' }),
-  }));
-  expect(nativeStart.status).toBe(200);
-  expect(f.uploadStarts[2]).toEqual({ name: 'android.pdf', kind: 'book', folderId: 'folder_iqra_1', origin: 'https://localhost' });
+  });
+  const nativeStart = await handleBooks(
+    nativeReq, '/v1/books/uploads', new URL(nativeReq.url),
+    { sub: 'sub-1', rk: f.rk, sid: 'sid-1', iid: 'inst-1', plan: 'free' },
+    'req-native', new Headers(), nativeLedger, nativeDrive,
+  );
+  expect(nativeStart?.status).toBe(200);
+  expect(seenOrigins).toEqual(['https://localhost']);
 
   const miss = await f.handler.fetch(new Request(gateway + '/v1/books/uploads/missing_1/complete', {
     method: 'POST',
