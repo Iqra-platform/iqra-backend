@@ -63,7 +63,7 @@ export class GoogleBooksDrive {
 
   async startResumableUpload(
     token: GoogleToken,
-    input: StartUploadRequest & { folderId?: string },
+    input: StartUploadRequest & { folderId?: string; origin?: string },
   ): Promise<{ uploadUrl: string }> {
     const parent = input.kind === 'cover' ? 'appDataFolder' : input.folderId;
     const url = new URL('/upload/drive/v3/files?uploadType=resumable', origin);
@@ -73,6 +73,7 @@ export class GoogleBooksDrive {
         'Content-Type': 'application/json; charset=UTF-8',
         'X-Upload-Content-Type': input.mimeType,
         'X-Upload-Content-Length': String(input.sizeBytes),
+        ...(input.origin ? { Origin: input.origin } : {}),
       },
       body: JSON.stringify({
         name: input.name,

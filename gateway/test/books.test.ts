@@ -4,7 +4,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { base64url, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { buildAuth } from '../src/http/auth-runtime';
-import type { BooksDrive } from '../src/http/books';
+import { handleBooks, type BooksDrive, type BooksLedger } from '../src/http/books';
 import type { DownloadResult } from '../src/adapters/google/books-drive';
 
 const origin = 'https://dev-app.example.test';
@@ -31,7 +31,7 @@ async function fixture(initialFiles: Record<string, Uint8Array> = {}) {
   const key = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const subject = crypto.randomUUID() + '-reader';
   const files = new Map(Object.entries(initialFiles));
-  const uploadStarts: { name: string; kind: string; folderId?: string }[] = [];
+  const uploadStarts: { name: string; kind: string; folderId?: string; origin?: string }[] = [];
   let folderEnsureCalls = 0;
 
   const googleFetch = vi.fn<typeof fetch>(async (resource) => {
@@ -58,7 +58,7 @@ async function fixture(initialFiles: Record<string, Uint8Array> = {}) {
       return cachedId ?? 'folder_iqra_1';
     },
     async startResumableUpload(_token, input) {
-      uploadStarts.push({ name: input.name, kind: input.kind, folderId: input.folderId });
+      uploadStarts.push({ name: input.name, kind: input.kind, folderId: input.folderId, origin: input.origin });
       return { uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=abc123' };
     },
     async getFileMetadata(_token, fileId) {
@@ -149,7 +149,7 @@ it('starts resumable uploads for books and covers, caches folder ID, and complet
   expect(bookStart.status).toBe(200);
   const bookJson = await bookStart.json<{ uploadUrl: string }>();
   expect(bookJson.uploadUrl).toContain('https://www.googleapis.com/upload/drive/v3/files');
-  expect(f.uploadStarts[0]).toEqual({ name: 'book.pdf', kind: 'book', folderId: 'folder_iqra_1' });
+  expect(f.uploadStarts[0]).toEqual({ name: 'book.pdf', kind: 'book', folderId: 'folder_iqra_1', origin });
 
   const coverStart = await f.handler.fetch(new Request(gateway + '/v1/books/uploads', {
     method: 'POST',
@@ -157,8 +157,39 @@ it('starts resumable uploads for books and covers, caches folder ID, and complet
     body: JSON.stringify({ name: 'cover.png', mimeType: 'image/png', sizeBytes: 256, sha256: sampleSha, kind: 'cover' }),
   }));
   expect(coverStart.status).toBe(200);
-  expect(f.uploadStarts[1]).toEqual({ name: 'cover.png', kind: 'cover', folderId: undefined });
+  expect(f.uploadStarts[1]).toEqual({ name: 'cover.png', kind: 'cover', folderId: undefined, origin });
   expect(f.folderEnsureCalls()).toBe(1);
+
+  const seenOrigins: (string | undefined)[] = [];
+  const nativeDrive: BooksDrive = {
+    async ensureBooksFolder() { return 'folder_iqra_1'; },
+    async startResumableUpload(_token, input) {
+      seenOrigins.push(input.origin);
+      return { uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=native1' };
+    },
+    async getFileMetadata() { return null; },
+    async downloadFile() { return { status: 404 }; },
+    async deleteFile() { return 'not_found'; },
+  };
+  const nativeLedger: BooksLedger = {
+    googleAccessToken: async () => ({ accessToken: 'cached', expiresAt: Date.now() + 3_600_000 }),
+    getBooksFolder: async () => 'folder_iqra_1',
+    setBooksFolder: async () => {},
+    reserve: async () => ({ resId: 'r1' }),
+    commit: async () => {},
+  };
+  const nativeReq = new Request(gateway + '/v1/books/uploads', {
+    method: 'POST',
+    headers: { 'Iqra-Native-Client': 'android', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'android.pdf', mimeType: 'application/pdf', sizeBytes: 512, sha256: sampleSha, kind: 'book' }),
+  });
+  const nativeStart = await handleBooks(
+    nativeReq, '/v1/books/uploads', new URL(nativeReq.url),
+    { sub: 'sub-1', rk: f.rk, sid: 'sid-1', iid: 'inst-1', plan: 'free' },
+    'req-native', new Headers(), nativeLedger, nativeDrive,
+  );
+  expect(nativeStart?.status).toBe(200);
+  expect(seenOrigins).toEqual(['https://localhost']);
 
   const miss = await f.handler.fetch(new Request(gateway + '/v1/books/uploads/missing_1/complete', {
     method: 'POST',
