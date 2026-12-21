@@ -377,3 +377,34 @@ it('allows explicit per-plan overage while measuring the nominal threshold', asy
   expect(report.measurements?.find(row => row.limitKey === 'books.down.bytesPerDay')?.reached).toContain(100);
   await expect(ledger.reserve(rk, a.ctx, download(26, 0))).rejects.toMatchObject({ detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' } });
 });
+
+it.each([
+  { plan: 'free', devices: 5, sockets: 0, daily: 300_000_000, weekly: 1_000_000_000, restore: 2_000_000_000 },
+  { plan: 'subscriber', devices: 10, sockets: 10, daily: 1_500_000_000, weekly: 6_000_000_000, restore: 5_000_000_000 },
+])('enforces the $plan device and transfer defaults and exposes live capability', async ({ plan, devices, sockets, daily, weekly, restore: restoreBytes }) => {
+  const { rk, ledger, stub, a, signIn } = await fixture();
+  if (plan === 'subscriber') {
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("UPDATE account SET plan='subscriber', plan_until=?", Date.now() + 86_400_000);
+    });
+  }
+  const me = await ledger.me(rk, a.session);
+  expect(me.limits).toMatchObject({
+    'session.maxDevices': devices, 'sync.live.maxSocketsPerReader': sockets,
+    'sync.live.switch': true, 'sync.live.peerTtlSec': 600,
+    'books.down.bytesPerDay': daily, 'books.down.bytesPer7Days': weekly,
+    'books.restore.bytesPer30Days': restoreBytes,
+  });
+  await expect(ledger.reserve(rk, a.ctx, download(daily + 1, 0))).rejects.toMatchObject({ detail: { code: 'rate_limited', limit: 'books.down.bytesPerDay' } });
+  await expect(ledger.reserve(rk, a.ctx, restore(restoreBytes + 1))).rejects.toMatchObject({ detail: { code: 'rate_limited', limit: 'books.restore.bytesPer30Days' } });
+  for (let i = 1; i < devices; i++) await signIn(`device-${i}`);
+  expect((await ledger.me(rk, a.session)).devices).toHaveLength(devices);
+  // Make the first install unambiguously oldest before the next new install.
+  await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec('UPDATE sessions SET last_used_at = last_used_at - 1000 WHERE sid = ?', a.ctx.sid);
+  });
+  const next = await signIn('extra-device');
+  expect((await ledger.me(rk, next.session)).devices).toHaveLength(devices);
+  await expect(ledger.me(rk, a.session)).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+  expect(await runInDurableObject(stub, (_, state) => state.storage.sql.exec('SELECT revoke_reason FROM sessions WHERE sid=?', a.ctx.sid).one())).toMatchObject({ revoke_reason: 'device_limit' });
+});
