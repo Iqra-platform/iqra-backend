@@ -38,7 +38,7 @@ class AdminSettings {
     }
 
     ObjectNode get() {
-        var response = state(false).applied().deepCopy();
+        var response = patch.withoutRetiredReadingLimits(state(false).applied());
         response.remove("planCatalog");
         return response;
     }

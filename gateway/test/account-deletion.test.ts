@@ -117,13 +117,15 @@ it('uses the app-data space and preserves covers and unrelated entries', async (
     if (!url.searchParams.has('pageToken')) return Response.json({ files: [{ id: 'cover-id', name: 'cover.jpg' }], nextPageToken: 'next' });
     return Response.json({ files: [
       { id: 'shard-id', name: 'library.json' }, { id: 'book-id', name: 'book.pdf' },
+      { id: 'positions-id', name: 'positions.json' }, { id: 'epub-positions-id', name: 'epub-positions.json' },
       { id: 'checkpoint-id', name: 'iqra-reading-checkpoint-86c50533-bef0-4312-83ef-dac359268003.enc' },
     ] });
   });
   expect(await drive.wipe({ accessToken: 'synthetic', expiresAt: 1 })).toBe(true);
   expect(calls).toEqual([
     ['GET', '/drive/v3/files'], ['GET', '/drive/v3/files'],
-    ['DELETE', '/drive/v3/files/shard-id'], ['DELETE', '/drive/v3/files/checkpoint-id'],
+    ['DELETE', '/drive/v3/files/shard-id'], ['DELETE', '/drive/v3/files/positions-id'],
+    ['DELETE', '/drive/v3/files/epub-positions-id'], ['DELETE', '/drive/v3/files/checkpoint-id'],
   ]);
 });
 

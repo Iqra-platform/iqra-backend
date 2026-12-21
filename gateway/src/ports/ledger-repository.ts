@@ -1,6 +1,5 @@
 import type {
   AccountState, Actual, CostedOp, DeviceInfo, GatewayEvent, GoogleGrant, Plan, Profile,
-  ReadingChange, ReadingRecord,
 } from '../core/types';
 import type { LimitKey } from '@iqra/contracts/limits';
 
@@ -33,9 +32,6 @@ export type UsageCounter =
 export type UsageRow = { day: string; counters: UsageDelta; marks: Partial<Record<LimitKey, Mark>>; hits: Partial<Record<LimitKey, number>> };
 export type OutboxRow = { message: GatewayEvent; attempts: number; nextAt: number };
 export type ReservationRow = { day: string; minute: number; op: CostedOp; installId: string; adjusted?: Actual };
-export type JournalEntry = { operationId: string; fingerprint: string; change: ReadingChange; receivedAt: number };
-export type ReadingState = { head: number; floor: number; checkpointRev: number; manifestId: string | null; generation: string };
-export type RecordEntry = { record: ReadingRecord; winnerRev: number };
 
 type RowResult<T> = T | Promise<T>;
 
@@ -64,12 +60,4 @@ export interface LedgerRepository {
 
   getReservation(id: string): RowResult<ReservationRow | undefined>;
   putReservation(id: string, reservation: ReservationRow): RowResult<void>;
-  getReadingState(): RowResult<ReadingState>;
-  putReadingState(state: ReadingState): RowResult<void>;
-  getOperation(id: string): RowResult<JournalEntry | undefined>;
-  appendOperation(entry: JournalEntry): RowResult<void>;
-  listChanges(after: number, through: number, limit: number): RowResult<JournalEntry[]>;
-  getReadingRecord(key: string): RowResult<RecordEntry | undefined>;
-  putReadingRecord(key: string, entry: RecordEntry): RowResult<void>;
-  listReadingRecords(): RowResult<RecordEntry[]>;
 }

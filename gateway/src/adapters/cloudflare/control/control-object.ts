@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
-import { canonicalJson } from '../../../core/reading-order';
-import { defaultControl, type ControlPatch, type ControlSnapshot } from '../../../core/control';
+import { canonicalJson } from '../../../core/canonical-json';
+import { defaultControl, withoutRetiredReadingLimits, type ControlPatch, type ControlSnapshot } from '../../../core/control';
 
 export const controlObjectName = 'global';
 
@@ -18,7 +18,8 @@ export class Control extends DurableObject<unknown> {
   }
 
   read(): ControlSnapshot {
-    return this.ctx.storage.kv.get<ControlSnapshot>('settings') ?? defaultControl;
+    const stored = this.ctx.storage.kv.get<ControlSnapshot>('settings') ?? defaultControl;
+    return { ...stored, limits: withoutRetiredReadingLimits(stored.limits) };
   }
 
   update(patch: ControlPatch, delivery: Delivery): boolean {
@@ -36,14 +37,16 @@ export class Control extends DurableObject<unknown> {
       if (duplicate) return true;
       const current = this.read();
       if (current.planCatalog && !patch.planCatalog) return false;
-      const planLimits = patch.planCatalog ? patch.limits ?? {} : current.limits;
+      // The signed replay digest above includes legacy keys. Only the effective snapshot filters them out.
+      const updated = withoutRetiredReadingLimits(patch.limits ?? {});
+      const planLimits = patch.planCatalog ? updated : current.limits;
       kv.put('settings', {
         ...(patch.planCatalog && { planCatalog: true }),
         switches: { ...current.switches, ...patch.switches },
         limits: {
           ...planLimits,
-          free: { ...current.limits.free, ...patch.limits?.free },
-          subscriber: { ...current.limits.subscriber, ...patch.limits?.subscriber },
+          free: { ...current.limits.free, ...updated.free },
+          subscriber: { ...current.limits.subscriber, ...updated.subscriber },
         },
       } satisfies ControlSnapshot);
       sql.exec('INSERT INTO applied_control_update (id, expires_at) VALUES (?, ?)', delivery.id, delivery.expiresAt);

@@ -7,6 +7,30 @@ type SwitchKey = {
   [K in LimitKey]: (typeof limits)[K]['type'] extends 'boolean' ? K : never;
 }[LimitKey];
 type PlanLimits = Partial<Record<LimitKey, LimitValue>>;
+
+// Previously published signed snapshots can still contain these dormant keys.
+const retiredReadingKeys = new Set([
+  'readingSync.pageSettleMs',
+  'readingSync.annotationUndoMs',
+  'readingSync.activePollSec',
+  'readingSync.idlePollSec',
+  'readingSync.checkpointHourUtc',
+  'readingSync.checkpointIntervalDays',
+  'readingSync.checkpointMaxBytes',
+  'readingSync.jitterMinutes',
+  'readingSync.maxBatchOps',
+  'readingSync.maxBatchBytes',
+  'readingSync.journalDays',
+  'readingSync.retryMaxSec',
+  'readingSync.appendOpsPerMinute',
+  'readingSync.appendOpsPerDay',
+]);
+
+export function withoutRetiredReadingLimits(plans: ControlSnapshot['limits']): ControlSnapshot['limits'] {
+  return Object.fromEntries(Object.entries(plans).map(([plan, settings]) => [
+    plan, Object.fromEntries(Object.entries(settings ?? {}).filter(([key]) => !retiredReadingKeys.has(key))),
+  ]));
+}
 const configurablePlanKeys = (Object.keys(limits) as LimitKey[]).filter(key => limits[key].type !== 'boolean');
 const legacyPlans = new Set(['free', 'subscriber']);
 export const maxDynamicPlans = 16;
@@ -58,6 +82,10 @@ export function parseControlPatch(value: unknown): ControlPatch | null {
       if ((dynamic && (!patch.planCatalog || !validDynamicCode(plan))) || !isRecord(entries)) return null;
       const overrides: PlanLimits = {};
       for (const [key, setting] of Object.entries(entries)) {
+        if (patch.controlRevision && retiredReadingKeys.has(key) && typeof setting === 'number' && Number.isSafeInteger(setting)) {
+          (overrides as Record<string, LimitValue>)[key] = setting;
+          continue;
+        }
         if (!isLimitKey(key) || !isLimitValue(key, setting) || (dynamic && (limits[key].type === 'boolean'
           || Array.isArray(setting) && (setting.length === 0 || setting.some((item, i) => i > 0 && item <= setting[i - 1]))))) return null;
         overrides[key] = setting;

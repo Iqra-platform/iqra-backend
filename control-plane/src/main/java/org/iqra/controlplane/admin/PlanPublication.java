@@ -91,7 +91,7 @@ final class PlanPublication {
     Modification stage(ObjectNode current, Change change) {
         String code = change.code();
         var input = change.input();
-        var target = current.deepCopy().put("planCatalog", true);
+        var target = patch.withoutRetiredReadingLimits(current).put("planCatalog", true);
         var tierLimits = object(target.path("limits"));
         var previousTier = json.createObjectNode().put("code", code);
         var mutation = json.createObjectNode().put("action", change.action()).put("code", code);
