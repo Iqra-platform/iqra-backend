@@ -338,6 +338,9 @@ it('tracks distinct active peers, exposes presence on conditional responses, and
   const second = await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: { ...secondHeaders, 'If-None-Match': '"0"' } }));
   expect(second.status).toBe(304);
   expect(second.headers.get('X-Iqra-Active-Peers')).toBe('1');
+  const sqliteChanges = () => runInDurableObject(stub, (_, state) =>
+    state.storage.sql.exec<{ count: number }>('SELECT total_changes() AS count').one().count);
+  const changesBeforeConnect = await sqliteChanges();
   const issued = await f.handler.fetch(new Request(gateway + '/v1/sync/live-ticket', { method: 'POST', headers: secondHeaders }));
   expect(issued.status).toBe(200);
   expect(issued.headers.get('Cache-Control')).toBe('no-store');
@@ -355,29 +358,108 @@ it('tracks distinct active peers, exposes presence on conditional responses, and
   ws.addEventListener('message', event => { frames.push(JSON.parse(String(event.data))); });
   ws.addEventListener('close', event => { closeCode = event.code; });
   ws.accept();
+  const firstTicket = await f.handler.fetch(new Request(gateway + '/v1/sync/live-ticket', { method: 'POST', headers: f.authHeaders }));
+  expect(firstTicket.status).toBe(200);
+  const senderTicket = (await firstTicket.json<{ ticket: string }>()).ticket;
+  const senderUpgrade = await worker.fetch(new Request(gateway + '/v1/sync/live?ticket=' + senderTicket, {
+    headers: { Upgrade: 'websocket', Origin: origin },
+  }), config);
+  expect(senderUpgrade.status).toBe(101);
+  const sender = senderUpgrade.webSocket!;
+  const senderFrames: unknown[] = [];
+  let senderCloseCode: number | undefined;
+  sender.addEventListener('message', event => { senderFrames.push(JSON.parse(String(event.data))); });
+  sender.addEventListener('close', event => { senderCloseCode = event.code; });
+  sender.accept();
   try {
     await vi.waitFor(() => expect(frames).toContainEqual({ type: 'hello', revision: 0, activePeers: 1 }));
+    await vi.waitFor(() => expect(senderFrames).toContainEqual({ type: 'hello', revision: 0, activePeers: 1 }));
     ws.send('{"type":"ping"}');
     await vi.waitFor(() => expect(frames).toContainEqual({ type: 'pong' }));
+    expect(await sqliteChanges()).toBe(changesBeforeConnect);
     // The current local runtime keeps the upgrade request referenced during forced eviction.
     // Clearing ephemeral presence exercises reconstruction from the actual socket attachment.
     await runInDurableObject(stub, (instance, state) => {
-      expect(state.getWebSockets()[0].deserializeAttachment()).toMatchObject({ installId: 'device-second' });
+      expect(state.getWebSockets().map(socket => socket.deserializeAttachment())).toEqual(expect.arrayContaining([
+        expect.objectContaining({ installId: 'device-second' }), expect.objectContaining({ installId: 'inst-1' }),
+      ]));
       instance['recentPeers'].clear();
     });
     const resumed = await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: f.authHeaders }));
     expect(resumed.headers.get('X-Iqra-Active-Peers')).toBe('1');
-    const write = await f.handler.fetch(new Request(gateway + '/v1/sync/shards/positions.json', {
-      method: 'PUT', headers: { ...f.authHeaders, 'Content-Type': 'application/json', 'If-Match': '"0"' },
-      body: JSON.stringify({ tables: { positions: [] } }),
+    const write = await f.handler.fetch(new Request(gateway + '/v1/sync/batch', {
+      method: 'POST', headers: { ...f.authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ writes: [
+        { name: 'positions.json', baseRev: 0, content: { tables: { positions: [] } } },
+        { name: 'review.json', baseRev: 0, content: { tables: { reviewCards: [] } } },
+      ] }),
     }));
     expect(write.status).toBe(200);
     await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ type: 'sync.changed', revision: 1, shards: ['positions.json'] })));
+    await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ type: 'sync.changed', revision: 2, shards: ['review.json'] })));
+    sender.send('{"type":"ping"}');
+    await vi.waitFor(() => expect(senderFrames).toContainEqual({ type: 'pong' }));
+    expect(senderFrames).not.toContainEqual(expect.objectContaining({ type: 'sync.changed' }));
+    const changesBeforeBroadcast = await sqliteChanges();
+    await runInDurableObject(stub, instance => instance['broadcastShard']('inst-1', 'positions.json', 2, Date.now()));
+    expect(await sqliteChanges()).toBe(changesBeforeBroadcast);
     const signOut = await f.handler.fetch(new Request(gateway + '/v1/auth/signout', { method: 'POST', headers: secondHeaders }));
     expect(signOut.status).toBe(204);
     await vi.waitFor(() => expect(closeCode).toBe(4401));
+    const seconds = Math.ceil(Date.now() / 1000);
+    expect(await stub.admin({ kind: 'state', state: 'suspended', reason: 'synthetic review', until: null }, {
+      id: 'synthetic-live-suspend', signedAt: seconds, now: seconds, expiresAt: seconds + 300,
+    })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(senderCloseCode).toBe(4403));
   } finally {
+    if (sender.readyState === WebSocket.OPEN) sender.close(1000);
     if (ws.readyState === WebSocket.OPEN) ws.close(1000);
+  }
+});
+
+it.each(['device limit', 'explicit revoke'])('closes an installation socket on %s', async (reason) => {
+  const f = await fixture();
+  const stub = env.READER_LEDGER.getByName(f.rk);
+  const firstSid = await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec("UPDATE account SET plan='subscriber', plan_until=?", Date.now() + 86_400_000);
+    if (reason === 'device limit') state.storage.sql.exec(
+      "INSERT INTO overrides (key,value,reason,set_by,set_at) VALUES ('session.maxDevices','1','synthetic','test',0)",
+    );
+    return state.storage.sql.exec<{ sid: string }>("SELECT sid FROM sessions WHERE install_id='inst-1'").one().sid;
+  });
+  const issued = await f.handler.fetch(new Request(gateway + '/v1/sync/live-ticket', { method: 'POST', headers: f.authHeaders }));
+  expect(issued.status).toBe(200);
+  const { ticket } = await issued.json<{ ticket: string }>();
+  const upgraded = await worker.fetch(new Request(gateway + '/v1/sync/live?ticket=' + ticket, {
+    headers: { Upgrade: 'websocket', Origin: origin },
+  }), { AUTH_ENABLED: 'true', AUTH_WEB_ORIGINS: origin, READER_LEDGER: env.READER_LEDGER });
+  expect(upgraded.status).toBe(101);
+  const socket = upgraded.webSocket!;
+  let closeCode: number | undefined;
+  socket.addEventListener('close', event => { closeCode = event.code; });
+  socket.accept();
+  try {
+    const headers = { ...f.authHeaders, 'Iqra-Install-Id': 'device-other' };
+    const signedIn = await f.handler.fetch(new Request(gateway + '/v1/auth/google', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'ok', platform: 'web', redirectUri: origin, appVersion: version }),
+    }));
+    expect(signedIn.status).toBe(200);
+    if (reason === 'explicit revoke') {
+      headers.Authorization = 'Bearer ' + (await signedIn.json<{ accessToken: string }>()).accessToken;
+      const revoked = await f.handler.fetch(new Request(gateway + '/v1/me/devices/' + firstSid, {
+        method: 'DELETE', headers,
+      }));
+      expect(revoked.status).toBe(204);
+    }
+    await vi.waitFor(() => expect(closeCode).toBe(4401));
+    const revoked = await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: f.authHeaders }));
+    expect(revoked.status).toBe(401);
+    if (reason === 'device limit') expect(await runInDurableObject(stub, (_, state) =>
+      state.storage.sql.exec<{ revoke_reason: string }>('SELECT revoke_reason FROM sessions WHERE sid=?', firstSid).one().revoke_reason,
+    )).toBe('device_limit');
+  } finally {
+    if (socket.readyState === WebSocket.OPEN) socket.close(1000);
   }
 });
 
