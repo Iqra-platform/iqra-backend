@@ -5,8 +5,9 @@ import { base64url } from 'jose';
 import { expect, it, vi } from 'vitest';
 import { cacheControl } from '../src/adapters/cloudflare/control/cached-control';
 import { controlObjectName } from '../src/adapters/cloudflare/control/control-object';
-import type { ControlSnapshot } from '../src/core/control';
 import { canonicalJson } from '../src/core/canonical-json';
+import { parseControlPatch, resolveLimit, type ControlSnapshot } from '../src/core/control';
+import type { Plan } from '../src/core/types';
 import worker from '../src/http/index';
 
 const endpoint = 'https://gateway.example.test/internal/switches';
@@ -284,4 +285,20 @@ it('hides retired limits from a stored snapshot while preserving a managed publi
     expect((await control.read()).limits.free).toEqual({ 'session.maxDevices': 4, 'sync.lease.sec': 15 });
     expect(await runInDurableObject(control, (_, state) => state.storage.kv.get('settings'))).not.toMatchObject({ limits: { free: { 'readingSync.checkpointIntervalDays': expect.anything() } } });
   } finally { clock.mockRestore(); }
+});
+
+it('accepts pre-live custom plans and defaults them to no socket access', () => {
+  const previous = Object.fromEntries(Object.entries(limits)
+    .filter(([key, definition]) => definition.type !== 'boolean' && !key.startsWith('sync.live.'))
+    .map(([key, definition]) => [key, definition.defaults.subscriber]));
+  const patch = parseControlPatch({ reason: 'legacy snapshot', controlRevision: 1, planCatalog: true, limits: { plus: previous } });
+  expect(patch).not.toBeNull();
+  const control = { switches: {}, limits: patch!.limits! };
+  const plan = 'plus' as Plan;
+  expect(resolveLimit('sync.live.maxSocketsPerReader', plan, control)).toBe(0);
+  expect(resolveLimit('sync.live.peerTtlSec', plan, control)).toBe(600);
+  expect(resolveLimit('sync.live.switch', plan, control)).toBe(true);
+  expect(resolveLimit('sync.live.maxSocketsPerReader', 'subscriber', control)).toBe(10);
+  expect(resolveLimit('sync.live.switch', 'subscriber', { ...control, switches: { 'sync.live.switch': false } })).toBe(false);
+  expect(parseControlPatch({ reason: 'invalid', limits: { subscriber: { 'sync.live.maxSocketsPerReader': 21 } } })).toBeNull();
 });

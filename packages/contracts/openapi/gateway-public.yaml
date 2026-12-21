@@ -1940,6 +1940,7 @@ components:
         minimum: 0
         maximum: 9007199254740991
     Limits:
+      description: Effective plan and account limits, including session.maxDevices, sync.live.switch, sync.live.maxSocketsPerReader (zero disables live sync), and sync.live.peerTtlSec.
       type: object
       additionalProperties:
         anyOf:

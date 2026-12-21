@@ -6,6 +6,33 @@
       "subscriber": true
     }
   },
+  "sync.live.switch": {
+    "type": "boolean",
+    "defaults": {
+      "free": true,
+      "subscriber": true
+    }
+  },
+  "sync.live.maxSocketsPerReader": {
+    "type": "integer",
+    "unit": "sockets",
+    "min": 0,
+    "max": 20,
+    "defaults": {
+      "free": 0,
+      "subscriber": 10
+    }
+  },
+  "sync.live.peerTtlSec": {
+    "type": "integer",
+    "unit": "seconds",
+    "min": 60,
+    "max": 3600,
+    "defaults": {
+      "free": 600,
+      "subscriber": 600
+    }
+  },
   "transfer.uploads.enabled": {
     "type": "boolean",
     "defaults": {
@@ -97,7 +124,7 @@
     "max": 10000000000,
     "defaults": {
       "free": 300000000,
-      "subscriber": 1000000000
+      "subscriber": 1500000000
     }
   },
   "books.down.bytesPer7Days": {
@@ -107,17 +134,17 @@
     "max": 50000000000,
     "defaults": {
       "free": 1000000000,
-      "subscriber": 5000000000
+      "subscriber": 6000000000
     }
   },
   "books.restore.bytesPer30Days": {
     "type": "integer",
     "unit": "bytes",
     "min": 1,
-    "max": 10000000000,
+    "max": 20000000000,
     "defaults": {
       "free": 2000000000,
-      "subscriber": 2000000000
+      "subscriber": 5000000000
     }
   },
   "books.up.bytesPerDay": {
@@ -157,7 +184,7 @@
     "max": 20,
     "defaults": {
       "free": 5,
-      "subscriber": 5
+      "subscriber": 10
     }
   },
   "session.accessTtlSec": {
