@@ -1,10 +1,11 @@
 import type { GoogleToken } from '../../core/types';
-import { checkpointFileNamePattern } from '../../core/checkpoint-file';
 
 const files = 'https://www.googleapis.com/drive/v3/files';
 const maxDeletes = 20;
 // Existing clients also write EPUB-prefixed book and session shards.
-const syncFile = /^(?:(?:epub-)?(?:library|review|book-.+|sessions-\d{4}-\d{2})|reading-imports)\.json$/;
+const syncFile = /^(?:(?:epub-)?(?:library|positions|review|book-.+|sessions-\d{4}-\d{2})|reading-imports)\.json$/;
+// Old encrypted checkpoints still belong to the reader's optional account-data wipe.
+const checkpointFileNamePattern = /^iqra-reading-checkpoint-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.enc$/i;
 
 export class GoogleAppDataDeletion {
   constructor(private readonly request: typeof fetch = (input, init) => fetch(input, init)) {}

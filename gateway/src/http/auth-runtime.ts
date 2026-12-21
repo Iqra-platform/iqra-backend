@@ -27,7 +27,6 @@ export type AuthEnv = SupportEnv & {
   GOOGLE_CLIENT_SECRET?: string;
   ROUTING_SECRET?: string;
   TOKEN_KEY_v1?: string;
-  READING_SYNC_POC_READER_KEY?: string;
   JWT_ED25519_v1?: string;
   JWT_ED25519_PUBLIC_KEYS?: string;
   AUTH_JWT_ISSUER?: string;
@@ -83,7 +82,6 @@ export async function buildAuth(
   const verifyNativeAccess = env.DEV_ANDROID_ACCESS_AUD &&
     env.AUTH_JWT_ISSUER === 'https://iqra-gateway-dev.ibrahim0diab.workers.dev'
     ? androidAccessVerifier(env.DEV_ANDROID_ACCESS_AUD) : undefined;
-  const reader = env.READING_SYNC_POC_READER_KEY;
   const googleAccessToken: SyncShardsLedger['googleAccessToken'] = overrides?.accessToken ?? (async (identity) => {
     const reply = await namespace.getByName(identity.rk).googleAccessToken(identity);
     if (!reply.ok) throw new LedgerFailure(reply.error);
@@ -156,19 +154,6 @@ export async function buildAuth(
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;
     }),
-    appendReading: reader ? async (identity, body, applied) => {
-      if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
-      const reply = await namespace.getByName(identity.rk).appendReading(identity, body, applied);
-      if (!reply.ok) throw new LedgerFailure(reply.error);
-      const { accepted, revision, needsSync, configVersion } = reply.data;
-      return { body: { accepted, revision }, head: revision, needsSync, configVersion };
-    } : undefined,
-    reading: reader ? async (identity, input) => {
-      if (identity.rk !== reader) throw new LedgerFailure({ code: 'not_found' });
-      const reply = await namespace.getByName(identity.rk).readReading(identity, input);
-      if (!reply.ok) throw new LedgerFailure(reply.error);
-      return reply.data;
-    } : undefined,
   }, env.AUTH_GOOGLE_DIAGNOSTICS === 'true');
 }
 

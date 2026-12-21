@@ -1,14 +1,13 @@
 import { limits, type LimitKey } from '@iqra/contracts/limits';
 import {
-  LedgerFailure, type Actual, type AdminCommand, type CheckpointResult, type CostedOp, type Ctx,
-  type DeviceInfo, type LedgerExportV1, type Lease, type MeView, type ReadingOperation, type RefreshResult, type Rk, type ShardCommit, type SignInInput, type SyncState,
+  LedgerFailure, type Actual, type AdminCommand, type CostedOp, type Ctx,
+  type DeviceInfo, type LedgerExportV1, type Lease, type MeView, type RefreshResult, type Rk, type ShardCommit, type SignInInput, type SyncState,
 } from '../../src/core/types';
 import type { LedgerClient, LedgerMaintenance } from '../../src/ports/ledger-client';
 import type { AccountRow, SessionRow } from '../../src/ports/ledger-repository';
 import type { Clock, EventSink, Ids } from '../../src/ports/services';
 import { FakeBudgets, utcDay } from './budgets';
 import { MemoryLedgerRepository } from './memory-ledger-repository';
-import { FakeReadingJournal } from './reading-journal';
 import { FakeClock, FakeIds, RecordingEventSink } from './services';
 
 const dayMs = 86_400_000;
@@ -16,7 +15,6 @@ const refreshRetryWindowMs = 10_000;
 type Reader = {
   repo: MemoryLedgerRepository;
   budgets: FakeBudgets;
-  journal: FakeReadingJournal;
   leases: Map<string, Lease & { name: string; sid: string; baseRev: number }>;
   checks: { minute: number; count: number };
   refreshRetries: Map<string, { previousHash: string; expiresAt: number; result: RefreshResult }>;
@@ -116,11 +114,10 @@ export class FakeLedger implements LedgerClient, LedgerMaintenance {
     let reader = this.readers.get(rk);
     if (!reader && !input.grant) throw new LedgerFailure({ code: 'consent_required' });
     if (!reader) {
-      const repo = new MemoryLedgerRepository(this.ids.next());
+      const repo = new MemoryLedgerRepository();
       reader = {
         repo,
         budgets: new FakeBudgets(repo, this.ids, rk),
-        journal: new FakeReadingJournal(repo, this.ids),
         leases: new Map(),
         checks: { minute: -1, count: 0 },
         refreshRetries: new Map(),
@@ -338,38 +335,8 @@ export class FakeLedger implements LedgerClient, LedgerMaintenance {
     return { id };
   }
 
-  async append(rk: Rk, ctx: Ctx, operations: readonly ReadingOperation[]) {
-    return this.authorize(rk, ctx, 'sync.enabled').reader.journal.append(ctx, operations);
-  }
-
-  async changesAfter(rk: Rk, ctx: Ctx, after: string, limit = 50) {
-    return this.authorize(rk, ctx, 'sync.enabled').reader.journal.changesAfter(after, this.pageSize(limit));
-  }
-
-  async snapshot(rk: Rk, ctx: Ctx, cursor?: string, limit = 50) {
-    return this.authorize(rk, ctx, 'sync.enabled').reader.journal.snapshot(cursor, this.pageSize(limit));
-  }
-
-  private pageSize(limit: number) {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new LedgerFailure({ code: 'bad_request' });
-    return limit;
-  }
-
-  async beginCheckpoint(rk: Rk) {
-    const reader = this.get(rk);
-    if (this.account(reader).state === 'deleting') return null;
-    return reader.journal.beginCheckpoint(this.clock.now());
-  }
-
-  async completeCheckpoint(rk: Rk, result: CheckpointResult) {
-    const reader = this.get(rk);
-    if (this.account(reader).state === 'deleting') throw new LedgerFailure({ code: 'session_revoked' });
-    reader.journal.completeCheckpoint(result, this.clock.now());
-    this.scheduleNext(reader);
-  }
-
   private scheduleNext(reader: Reader) {
-    const due = [reader.journal.nextCheckpointAt, reader.repo.nextOutboxAt(), reader.deletion ? this.clock.now() : null].filter((value) => value !== null);
+    const due = [reader.repo.nextOutboxAt(), reader.deletion ? this.clock.now() : null].filter((value) => value !== null);
     reader.repo.scheduleWake(due.length ? Math.min(...due) : null);
   }
 

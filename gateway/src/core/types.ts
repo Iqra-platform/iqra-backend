@@ -57,14 +57,6 @@ export type MeView = Gateway['getMe']['responses'][200]['content']['application/
 export type SyncState = Gateway['getSyncState']['responses'][200]['content']['application/json'];
 export type LedgerExportV1 = Internal['exportLedger']['responses'][200]['content']['application/json'];
 export type GatewayEvent = ControlPlane['ingestEvents']['requestBody']['content']['application/json']['messages'][number];
-export type ReadingOperation = Schemas['ReadingOperation'];
-export type ReadingRecord = Schemas['ReadingRecord'];
-export type ReadingChange = Schemas['Change'];
-export type ChangePage = Schemas['ChangePage'];
-export type BootstrapPage = Schemas['BootstrapPage'];
-export type AppendResult = Gateway['appendReadingChanges']['responses'][200]['content']['application/json'];
-export type Cursor = string;
-
 export type Actual = { driveUnits: number; bytes: number };
 export type CostedOp = {
   kind: 'shard.read' | 'shard.write' | 'reading.checkpoint' | 'book.download' | 'book.restore' | 'book.upload' | 'calendar';
@@ -84,6 +76,3 @@ export type AdminCommand =
   | { kind: 'revoke' }
   | { kind: 'usage-seed'; days: { day: string; driveUnits: number; downBytes: number }[] };
 export type AdminResult = { accountId: string };
-
-export type Checkpoint = { jobId: string; targetRev: number; previousManifest: string | null };
-export type CheckpointResult = { jobId: string; targetRev: number; manifestId: string };

@@ -4,23 +4,21 @@ import { maxSupportBytes, supportAction, supportMethods, type supportClient } fr
 import { handleSyncShards, syncShardMethods, type SyncShardsDrive, type SyncShardsLedger } from './sync-shards';
 import { booksMethods, handleBooks, type BooksDrive, type BooksLedger } from './books';
 import { calendarMethods, handleCalendar, type CalendarDrive, type CalendarLedger } from './calendar';
-import type { AccessJwt, SessionIdentity } from '../adapters/crypto/access-jwt';
+import type { AccessJwt } from '../adapters/crypto/access-jwt';
 import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
-import { LedgerFailure, type AppendResult } from '../core/types';
+import { LedgerFailure } from '../core/types';
 import { GoogleOAuthFailure } from '../ports/services';
 
 type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
 type RequestData = { origin: string | null; installId: string; appVersion: string };
 const refreshCookie = '__Host-iqra_rt';
 const deviceRoute = /^\/v1\/me\/devices\/([^/]+)$/;
-const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'x-iqra-applied-cursor', 'idempotency-key', 'if-match', 'if-none-match', 'range'];
+const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-app-version', 'x-iqra-csrf', 'idempotency-key', 'if-match', 'if-none-match', 'range'];
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/me/activity', 'POST'], ['/v1/account', 'DELETE'],
-  ['/v1/sync/changes', 'GET'], ['/v1/sync/bootstrap', 'GET'],
 ]);
-const maxReadingBody = 1_048_576;
 
 export function sessionMethod(path: string) {
   return routes.get(path) ?? (deviceRoute.test(path) ? 'DELETE' : undefined);
@@ -43,12 +41,6 @@ type Dependencies = {
   syncShards?: { ledger: SyncShardsLedger; drive: SyncShardsDrive };
   books?: { ledger: BooksLedger; drive: BooksDrive };
   calendar?: { ledger: CalendarLedger; drive: CalendarDrive };
-  reading?: (identity: SessionIdentity, input: {
-    kind: 'pull' | 'snapshot'; cursor?: string; applied?: string; limit: number; requestId: string;
-  }) => Promise<{ body: object; head: number; needsSync: boolean; configVersion: string }>;
-  appendReading?: (identity: SessionIdentity, body: unknown, applied?: string) => Promise<{
-    body: AppendResult; head: number; needsSync: boolean; configVersion: string;
-  }>;
 };
 
 export class AuthHttp {
@@ -57,13 +49,11 @@ export class AuthHttp {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
-    const reading = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const shardMethods = this.deps.syncShards ? syncShardMethods(path) : null;
     const bookRouteMethods = this.deps.books ? booksMethods(path) : null;
     const calendarRouteMethods = this.deps.calendar ? calendarMethods(path) : null;
-    const append = path === '/v1/sync/changes' && this.deps.appendReading;
     const standard = sessionMethod(path);
-    const methods = shardMethods ?? bookRouteMethods ?? calendarRouteMethods ?? (append ? ['GET', 'POST'] : standard ? [standard] : this.deps.support ? supportMethods(path) : []);
+    const methods = shardMethods ?? bookRouteMethods ?? calendarRouteMethods ?? (standard ? [standard] : this.deps.support ? supportMethods(path) : []);
     const method = request.method;
     const requestId = crypto.randomUUID();
     const headers = new Headers({ 'Cache-Control': 'no-store', 'Iqra-Request-Id': requestId, Vary: 'Origin' });
@@ -75,13 +65,11 @@ export class AuthHttp {
         ? 'Iqra-Request-Id, Accept-Ranges, Content-Range, Content-Length, Retry-After'
         : shardMethods
           ? 'Iqra-Request-Id, ETag, X-Iqra-Sync-Revision, Retry-After'
-          : reading
-            ? 'Iqra-Request-Id, Iqra-Config-Version, X-Iqra-Need-Sync, X-Iqra-Sync-Revision, Retry-After'
-            : 'Iqra-Request-Id, Retry-After');
+          : 'Iqra-Request-Id, Retry-After');
     }
 
     try {
-      if (!methods.length || (reading && !this.deps.reading)) return new Response(null, { status: 404, headers });
+      if (!methods.length) return new Response(null, { status: 404, headers });
       if (origin !== null && !headers.has('Access-Control-Allow-Origin')) throw forbidden();
       if (request.method === 'OPTIONS') {
         const requestedHeaders = request.headers.get('Access-Control-Request-Headers')?.split(',') ?? [];
@@ -166,26 +154,6 @@ export class AuthHttp {
         );
         if (response) return response;
       }
-      if (reading) {
-        const writing = append && request.method === 'POST';
-        const kind = path.endsWith('/changes') ? 'pull' : 'snapshot';
-        const cursor = queryValue(url, kind === 'pull' ? 'after' : 'cursor');
-        const applied = request.headers.get('X-Iqra-Applied-Cursor') ?? undefined;
-        const requestedLimit = queryValue(url, 'limit');
-        if ((!writing && kind === 'pull' && !cursor) || (cursor !== undefined && (!cursor || cursor.length > 4096))
-          || (applied !== undefined && (!applied || applied.length > 4096))
-          || (requestedLimit !== undefined && (!/^[0-9]{1,3}$/.test(requestedLimit)
-            || Number(requestedLimit) < 1 || Number(requestedLimit) > 200))) throw badRequest();
-        if (writing && url.search) throw badRequest();
-        const result = writing
-          ? await append(identity, await readJson(request, maxReadingBody), applied)
-          : await this.deps.reading!(identity, { kind, cursor, applied,
-            limit: requestedLimit === undefined ? 50 : Number(requestedLimit), requestId });
-        headers.set('X-Iqra-Sync-Revision', String(result.head));
-        headers.set('X-Iqra-Need-Sync', String(result.needsSync));
-        headers.set('Iqra-Config-Version', result.configVersion);
-        return Response.json(result.body, { headers });
-      }
       if (path === '/v1/me') {
         return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
       }
@@ -212,19 +180,7 @@ export class AuthHttp {
       if (this.googleDiagnostics && path === '/v1/auth/google' && error instanceof GoogleOAuthFailure && error.diagnostic) {
         console.warn({ event: 'iqra_google_sign_in_failed', requestId, ...error.diagnostic });
       }
-      if (reading && error instanceof LedgerFailure) {
-        const detail = error.detail;
-        if (detail.code === 'too_large') {
-          return Response.json({ error: detail.code, message: detail.code, maxBytes: detail.maxBytes }, { status: 413, headers });
-        }
-        if (detail.code === 'rate_limited') {
-          headers.set('Retry-After', String(detail.retryAfterSec));
-          return Response.json({ error: detail.code, message: 'Reading sync rate limit exceeded',
-            limit: detail.limit, retryAfterSec: detail.retryAfterSec }, { status: 429, headers });
-        }
-      }
       const { status, code } = errorResponse(error);
-      if (reading) return Response.json({ error: code, message: code }, { status, headers });
       return Response.json({ error: code }, { status, headers });
     }
   }
@@ -281,12 +237,6 @@ export class AuthHttp {
   }
 }
 
-function queryValue(url: URL, name: string) {
-  const values = url.searchParams.getAll(name);
-  if (values.length > 1) throw badRequest();
-  return values[0];
-}
-
 function validHeader(value: string | null, max: number): string {
   if (!value || value.length > max || /[\s,]/.test(value)) throw badRequest();
   return value;
@@ -312,7 +262,6 @@ async function readJson(request: Request, maxBytes = 8192): Promise<Record<strin
       if (size > maxBytes) {
         void reader.cancel().catch(() => undefined);
         if (maxBytes === maxSupportBytes) throw new RequestFailure('payload_too_large', 413);
-        if (maxBytes === maxReadingBody) throw new LedgerFailure({ code: 'too_large', maxBytes });
         throw badRequest();
       }
       json += decoder.decode(part.value, { stream: true });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { LimitKey } from '@iqra/contracts/limits';
-import type { Ctx, DeviceInfo, GatewayEvent, ReadingOperation, Rk, SignInInput } from '../../src/core/types';
+import type { Ctx, DeviceInfo, GatewayEvent, Rk, SignInInput } from '../../src/core/types';
 import type { LedgerClient, LedgerMaintenance } from '../../src/ports/ledger-client';
 
 export type LedgerHarness = {
@@ -14,7 +14,6 @@ export type LedgerHarness = {
 };
 
 const rk = 'reader-a';
-const bookId = '86c50533-bef0-4312-83ef-dac359268003';
 const deviceA = { installId: 'phone', platform: 'android' } as const;
 const deviceB = { installId: 'tablet', platform: 'web' } as const;
 const accountId = '65d690f3-fb59-4205-99d7-a5bfb2cb5ef2';
@@ -35,14 +34,6 @@ async function signIn(h: LedgerHarness, device: DeviceInfo = deviceA, reader = r
   return { ...result, ctx: (): Ctx => ({
     sid: result.sid, installId: device.installId, requestId: 'request-example', limitsVersion: 1, now: h.now(),
   }) };
-}
-
-function position(sequence: number, modifiedAt: number, page: number): ReadingOperation {
-  return {
-    opId: '018fd313-0654-7562-b346-' + String(sequence).padStart(12, '0'),
-    kind: 'position', bookId, recordId: bookId, modifiedAt, deleted: false,
-    payload: { format: 'pdf', page },
-  };
 }
 
 function day(h: LedgerHarness) { return new Date(h.now()).toISOString().slice(0, 10); }
@@ -204,108 +195,14 @@ export function ledgerContract(name: string, factory: () => LedgerHarness | Prom
       await expect(h.ledger.syncState(rk, b.ctx(), 1)).resolves.toBe('not-modified');
     });
 
-    test('deduplicates journal retries, rejects atomic batch conflicts and serves the other device before checkpoint', async () => {
+    test('exports metadata without cached Google credentials and revokes on deletion', async () => {
       const h = await factory();
       const a = await signIn(h);
-      const b = await signIn(h, deviceB);
-      const before = await h.ledger.snapshot(rk, b.ctx());
-      const edit = position(1, h.now(), 41);
-      await expect(h.ledger.append(rk, a.ctx(), [edit])).resolves.toMatchObject({ accepted: [edit.opId], revision: 1 });
-      await expect(h.ledger.append(rk, a.ctx(), [edit, edit])).resolves.toMatchObject({ accepted: [edit.opId], revision: 1 });
-      await expect(h.ledger.append(rk, a.ctx(), [position(2, h.now(), 42), position(1, h.now(), 90)]))
-        .rejects.toMatchObject({ detail: { code: 'conflict', rev: 1 } });
-      const pull = await h.ledger.changesAfter(rk, b.ctx(), before.nextCursor);
-      expect(pull.changes).toEqual([expect.objectContaining({ rev: 1, writerId: deviceA.installId, payload: { format: 'pdf', page: 41 } })]);
-      expect((await h.ledger.me(rk, b.ctx())).usageToday.driveUnits ?? 0).toBe(0);
-      expect(await h.ledger.beginCheckpoint(rk)).toBeNull();
-    });
-
-    test('paginates through a pinned revision and rejects a different reader cursor', async () => {
-      const h = await factory();
-      const a = await signIn(h);
-      const cursor = (await h.ledger.snapshot(rk, a.ctx())).nextCursor;
-      await h.ledger.append(rk, a.ctx(), [position(1, h.now(), 41), position(2, h.now() + 1, 42)]);
-      const first = await h.ledger.changesAfter(rk, a.ctx(), cursor, 1);
-      expect(first.hasMore).toBe(true);
-      await h.ledger.append(rk, a.ctx(), [position(3, h.now() + 2, 43)]);
-      const second = await h.ledger.changesAfter(rk, a.ctx(), first.nextCursor, 1);
-      expect(second.hasMore).toBe(false);
-      expect(second.changes.map(({ rev }) => rev)).toEqual([2]);
-      const third = await h.ledger.changesAfter(rk, a.ctx(), second.nextCursor, 1);
-      expect(third.changes.map(({ rev }) => rev)).toEqual([3]);
-      const other = await signIn(h, deviceA, 'reader-b');
-      await expect(h.ledger.changesAfter('reader-b', other.ctx(), cursor)).rejects.toMatchObject({ detail: { code: 'reset_required' } });
-    });
-
-    test('bootstraps a stable snapshot while a record changes between pages', async () => {
-      const h = await factory();
-      const a = await signIn(h);
-      const annotation: ReadingOperation = {
-        opId: position(2, h.now(), 1).opId, kind: 'annotation', bookId, recordId: 'synthetic-note',
-        modifiedAt: h.now(), deleted: false,
-        payload: { type: 'note', page: 41, body: 'Before', tags: [], createdAt: h.now() },
-      };
-      await h.ledger.append(rk, a.ctx(), [position(1, h.now(), 41), annotation]);
-      const first = await h.ledger.snapshot(rk, a.ctx(), undefined, 1);
-      expect(first).toMatchObject({ hasMore: true, revision: 2 });
-      await h.ledger.append(rk, a.ctx(), [{
-        ...annotation, opId: position(3, h.now(), 1).opId,
-        modifiedAt: h.now() + 1, payload: { ...annotation.payload, body: 'After' },
-      }]);
-      const last = await h.ledger.snapshot(rk, a.ctx(), first.nextCursor, 1);
-      expect(last).toMatchObject({ hasMore: false, revision: 2 });
-      expect([...first.records, ...last.records]).toContainEqual(expect.objectContaining({
-        recordId: 'synthetic-note', payload: expect.objectContaining({ body: 'Before' }),
-      }));
-      expect((await h.ledger.changesAfter(rk, a.ctx(), last.nextCursor)).changes).toMatchObject([
-        { rev: 3, recordId: 'synthetic-note', payload: { body: 'After' } },
-      ]);
-    });
-
-    test('keeps the current reading winner across offline conflicts and preserves tombstones', async () => {
-      const h = await factory();
-      const a = await signIn(h);
-      const b = await signIn(h, deviceB);
-      const recent = position(1, h.now(), 60);
-      await h.ledger.append(rk, b.ctx(), [recent]);
-      await h.ledger.append(rk, a.ctx(), [position(2, h.now() - 1000, 23)]);
-      expect((await h.ledger.snapshot(rk, a.ctx())).records).toMatchObject([{ payload: { page: 60 } }]);
-      const tombstone = { opId: position(3, h.now(), 1).opId, kind: 'position', bookId, recordId: bookId, modifiedAt: h.now() + 1, deleted: true } as const;
-      await h.ledger.append(rk, a.ctx(), [tombstone]);
-      expect((await h.ledger.snapshot(rk, b.ctx())).records).toMatchObject([{ deleted: true }]);
-    });
-
-    test('checkpoints only the pinned generation and returns a stable retry job', async () => {
-      const h = await factory();
-      const a = await signIn(h);
-      await h.ledger.append(rk, a.ctx(), [position(1, h.now(), 41)]);
-      h.advance(dayMs);
-      const renewed = await h.ledger.refresh(rk, a.refreshToken, deviceA);
-      const ctx = () => ({ ...a.ctx(), sid: renewed.sid });
-      const job = await h.ledger.beginCheckpoint(rk);
-      expect(job).toMatchObject({ targetRev: 1, previousManifest: null });
-      if (!job) throw new Error('Checkpoint was not scheduled');
-      await h.ledger.append(rk, ctx(), [position(2, h.now(), 42)]);
-      expect(await h.ledger.beginCheckpoint(rk)).toEqual(job);
-      await expect(h.ledger.completeCheckpoint(rk, { ...job, targetRev: 2, manifestId: 'wrong-manifest' }))
-        .rejects.toMatchObject({ detail: { code: 'conflict' } });
-      await h.ledger.completeCheckpoint(rk, { ...job, manifestId: 'manifest-rev-1' });
-      await h.ledger.completeCheckpoint(rk, { ...job, manifestId: 'manifest-rev-1' });
-      expect(await h.ledger.beginCheckpoint(rk)).toBeNull();
-      h.advance(dayMs);
-      expect(await h.ledger.beginCheckpoint(rk)).toMatchObject({ targetRev: 2, previousManifest: 'manifest-rev-1' });
-    });
-
-    test('exports metadata without note payloads or cached Google credentials and revokes on deletion', async () => {
-      const h = await factory();
-      const a = await signIn(h);
-      await h.ledger.append(rk, a.ctx(), [position(1, h.now(), 41)]);
       const exported = JSON.parse(JSON.stringify(await h.ledger.exportState(rk)));
       expect(exported).toMatchObject({ format: 'iqra.ledger-export', v: 1, googleGrant: { refreshEnc: 'synthetic-ciphertext' } });
       expect(JSON.stringify(exported)).not.toContain('synthetic-google-access');
-      expect(JSON.stringify(exported)).not.toContain('"page":41');
       expect(await h.ledger.deleteAccount(rk, a.ctx(), { wipeAppData: true })).toMatchObject({ id: expect.any(String) });
-      await expect(h.ledger.snapshot(rk, a.ctx())).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
+      await expect(h.ledger.syncState(rk, a.ctx())).rejects.toMatchObject({ detail: { code: 'session_revoked' } });
     });
   });
 }

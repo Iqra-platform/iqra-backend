@@ -1,7 +1,7 @@
 import type { LimitKey } from '@iqra/contracts/limits';
 import type { GatewayEvent, GoogleGrant } from '../../src/core/types';
 import type {
-  AccountRow, JournalEntry, LedgerRepository, OutboxRow, ReadingState, RecordEntry, ReservationRow,
+  AccountRow, LedgerRepository, OutboxRow, ReservationRow,
   RestoreGrantRow, SessionRow, ShardRow, UsageCounter, UsageDelta, UsageRow,
 } from '../../src/ports/ledger-repository';
 
@@ -17,14 +17,7 @@ export class MemoryLedgerRepository implements LedgerRepository {
   private readonly overrides: Partial<Record<LimitKey, number>> = {};
   private readonly outbox = new Map<string, OutboxRow>();
   private readonly reservations = new Map<string, ReservationRow>();
-  private readonly journal = new Map<string, JournalEntry>();
-  private readonly records = new Map<string, RecordEntry>();
-  private reading: ReadingState;
   wakeAt: number | null = null;
-
-  constructor(generation: string) {
-    this.reading = { generation, head: 0, floor: 0, checkpointRev: 0, manifestId: null };
-  }
 
   getAccount() { return clone(this.account); }
   putAccount(row: AccountRow) { this.account = clone(row); }
@@ -96,18 +89,4 @@ export class MemoryLedgerRepository implements LedgerRepository {
   scheduleWake(at: number | null) { this.wakeAt = at; }
   getReservation(id: string) { return clone(this.reservations.get(id)); }
   putReservation(id: string, row: ReservationRow) { this.reservations.set(id, clone(row)); }
-  getReadingState() { return clone(this.reading); }
-  putReadingState(state: ReadingState) { this.reading = clone(state); }
-  getOperation(id: string) { return clone(this.journal.get(id)); }
-  appendOperation(entry: JournalEntry) { this.journal.set(entry.operationId, clone(entry)); }
-
-  listChanges(after: number, through: number, limit: number) {
-    return clone([...this.journal.values()]
-      .filter(({ change }) => after < change.rev && change.rev <= through)
-      .sort((a, b) => a.change.rev - b.change.rev).slice(0, limit));
-  }
-
-  getReadingRecord(key: string) { return clone(this.records.get(key)); }
-  putReadingRecord(key: string, row: RecordEntry) { this.records.set(key, clone(row)); }
-  listReadingRecords() { return clone([...this.records.values()]); }
 }

@@ -70,7 +70,6 @@ test('configured defaults fit their declared ranges and ordering', () => {
   }
   for (const plan of ['free', 'subscriber']) {
     assert.ok(limits['governor.deferAt'].defaults[plan] < limits['governor.essentialAt'].defaults[plan]);
-    assert.ok(limits['readingSync.activePollSec'].defaults[plan] <= limits['readingSync.idlePollSec'].defaults[plan]);
   }
 });
 
