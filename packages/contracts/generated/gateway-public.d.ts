@@ -2765,13 +2765,13 @@ export interface operations {
                      *       "version": "2026-12-11.1",
                      *       "values": {
                      *         "sync.enabled": true,
-                     *         "readingSync.pageSettleMs": 1000
+                     *         "sync.focusStaleSec": 15
                      *       },
                      *       "rules": [
                      *         {
                      *           "platform": "android",
                      *           "values": {
-                     *             "readingSync.activePollSec": 300
+                     *             "sync.poll.visibleSec": 300
                      *           }
                      *         }
                      *       ]
