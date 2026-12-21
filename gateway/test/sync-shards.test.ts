@@ -240,3 +240,35 @@ it('returns 403 when sync.enabled override is false', async () => {
   const res = await f.handler.fetch(new Request(gateway + '/v1/sync/shards/library.json', { headers: f.authHeaders }));
   expect(res.status).toBe(403);
 });
+
+it.each(['positions.json', 'epub-positions.json'])('adopts, reads, updates and batches %s while rejecting invalid names', async (name) => {
+  const content = { schemaVersion: 1, tables: { positions: [{ id: 'book:device', page: 3 }] } };
+  const f = await fixture({ [name]: { id: 'positions_1', body: JSON.stringify(content) }, 'arbitrary.json': { id: 'bad', body: '{}' } });
+  const state = await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: f.authHeaders }));
+  expect(state.status).toBe(200);
+  const listing = await state.json<{ shards: Record<string, { rev: number }> }>();
+  expect(Object.keys(listing.shards)).toEqual([name]);
+  expect(listing.shards[name].rev).toBe(1);
+  const endpoint = gateway + '/v1/sync/shards/';
+  const read = await f.handler.fetch(new Request(endpoint + name, { headers: f.authHeaders }));
+  expect(read.status).toBe(200);
+  expect(read.headers.get('ETag')).toBe('"1"');
+  expect(await read.json()).toEqual(content);
+  const headers = { ...f.authHeaders, 'Content-Type': 'application/json', 'If-Match': '"1"' };
+  const put = await f.handler.fetch(new Request(endpoint + name, { method: 'PUT', headers, body: JSON.stringify(content) }));
+  expect(put.status).toBe(200);
+  const batch = await f.handler.fetch(new Request(gateway + '/v1/sync/batch', {
+    method: 'POST', headers, body: JSON.stringify({ writes: [{ name, baseRev: 2, content }] }),
+  }));
+  expect(batch.status).toBe(200);
+  expect(await batch.json()).toMatchObject({ results: [{ name, status: 200, rev: 3 }] });
+  for (const invalid of ['arbitrary.json', '../positions.json', 'book-..json']) {
+    const rejected = await f.handler.fetch(new Request(endpoint + encodeURIComponent(invalid), { method: 'PUT', headers, body: '{}' }));
+    expect(rejected.status).toBe(400);
+    const rejectedBatch = await f.handler.fetch(new Request(gateway + '/v1/sync/batch', {
+      method: 'POST', headers, body: JSON.stringify({ writes: [{ name: invalid, baseRev: 0, content }] }),
+    }));
+    expect(rejectedBatch.status).toBe(400);
+  }
+  expect(f.counts().writeCalls).toBe(2);
+});

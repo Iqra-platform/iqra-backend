@@ -1,3 +1,4 @@
+import { isValidShardName } from '../../../core/shards';
 import type { ListedShard } from '../../google/sync-drive';
 
 export type ShardStateView = {
@@ -43,6 +44,7 @@ export class SqliteShards {
       if (account.adopted_at === null) {
         let adoptedAny = false;
         for (const entry of listed) {
+          if (!isValidShardName(entry.name)) continue;
           const exists = this.sql.exec('SELECT 1 FROM shards WHERE name = ?', entry.name).toArray().length > 0;
           if (!exists) {
             this.sql.exec(

@@ -1,4 +1,4 @@
-export const shardNamePattern = /^(?:(?:epub-)?(?:library|review|book-[A-Za-z0-9_-]+|sessions-\d{4}-\d{2})|reading-imports)\.json$/;
+export const shardNamePattern = /^(?:(?:epub-)?(?:library|positions|review|book-[A-Za-z0-9_-]+|sessions-\d{4}-\d{2})|reading-imports)\.json$/;
 export const maxBatchWrites = 10;
 
 export function isValidShardName(name: string): boolean {
