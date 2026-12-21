@@ -2360,7 +2360,8 @@ components:
     ShardName:
       type: string
       minLength: 1
-      pattern: ^(?:(?:epub-)?(?:library|review)|reading-imports|book-[0-9A-Fa-f-]{8,64}|sessions-[0-9]{4}-[0-9]{2})\.json$
+      maxLength: 255
+      pattern: ^(?:(?:epub-)?(?:library|positions|review|book-[A-Za-z0-9_-]+|sessions-[0-9]{4}-[0-9]{2})|reading-imports)\.json$
     CalendarEvent:
       type: object
       additionalProperties: false
