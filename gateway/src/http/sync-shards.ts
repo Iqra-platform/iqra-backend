@@ -11,6 +11,8 @@ export type SyncShardsDrive = {
 };
 
 export type SyncShardsLedger = {
+  observeSync?(identity: SessionIdentity): Promise<number>;
+  issueLiveTicket?(identity: SessionIdentity): Promise<{ ticket: string; expiresInSec: number }>;
   googleAccessToken(identity: SessionIdentity): Promise<GoogleToken>;
   getSyncState(identity: SessionIdentity, ctx: Ctx): Promise<ShardStateView>;
   adoptShards(identity: SessionIdentity, listed: ListedShard[]): Promise<ShardStateView>;
@@ -30,7 +32,7 @@ export const shardRoutePattern = /^\/v1\/sync\/shards\/([^/]+)$/;
 
 export function syncShardMethods(path: string): string[] | null {
   if (path === '/v1/sync/state') return ['GET'];
-  if (path === '/v1/sync/batch') return ['POST'];
+  if (path === '/v1/sync/batch' || path === '/v1/sync/live-ticket') return ['POST'];
   if (shardRoutePattern.test(path)) return ['GET', 'PUT'];
   return null;
 }
@@ -46,6 +48,11 @@ export async function handleSyncShards(
 ): Promise<Response | null> {
   const ctx: Ctx = { sid: identity.sid, installId: identity.iid, requestId, limitsVersion: 1, now: Date.now() };
   try {
+    if (ledger.observeSync) headers.set('X-Iqra-Active-Peers', String(await ledger.observeSync(identity)));
+    if (path === '/v1/sync/live-ticket' && request.method === 'POST') {
+      if (!ledger.issueLiveTicket) return Response.json({ error: 'not_found' }, { status: 404, headers });
+      return Response.json(await ledger.issueLiveTicket(identity), { headers });
+    }
     if (path === '/v1/sync/state' && request.method === 'GET') {
       let state = await ledger.getSyncState(identity, ctx);
       if (!state.adopted) {
@@ -206,6 +213,7 @@ function ledgerErrorResponse(error: LedgerFailure, headers: Headers): Response {
     case 'consent_required':
     case 'account_suspended':
     case 'feature_disabled':
+    case 'plan_upgrade_required':
       return Response.json({ error: detail.code }, { status: 403, headers });
     case 'not_found':
       return Response.json({ error: detail.code }, { status: 404, headers });

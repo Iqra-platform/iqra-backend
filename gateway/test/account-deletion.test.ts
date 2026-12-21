@@ -157,10 +157,10 @@ it('revokes access when blocked and completes the provider revocation after SQLi
     await deletion.run();
     return { pending: deletion.revocationPending(), grant: !!storage.sql.exec('SELECT id FROM google_grant').toArray().length };
   });
-  await runInDurableObject(stub, object => {
+  await runInDurableObject(stub, async object => {
     Object.assign(object, { maintenance: { schedule: () => {} } });
     const instance = object as unknown as ReaderLedger;
-    expect(instance.admin(command, delivery)).toMatchObject({ ok: true });
+    expect(await instance.admin(command, delivery)).toMatchObject({ ok: true });
   });
   expect(await stub.me(reference)).toMatchObject({ ok: false });
   expect(await stub.refresh(rk, session.refreshToken, device)).toMatchObject({ ok: false });

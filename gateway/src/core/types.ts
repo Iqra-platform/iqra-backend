@@ -18,7 +18,7 @@ export type Ctx = {
 };
 
 export type LedgerError =
-  | { code: 'session_revoked' | 'token_expired' | 'reauth_required' | 'consent_required' | 'bad_request' }
+  | { code: 'session_revoked' | 'token_expired' | 'reauth_required' | 'consent_required' | 'bad_request' | 'plan_upgrade_required' }
   | { code: 'account_suspended'; until: number | null; reasonCode: string }
   | { code: 'feature_disabled'; retryAfterSec: number }
   | { code: 'rate_limited'; limit: LimitKey; retryAfterSec: number }

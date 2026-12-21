@@ -64,7 +64,7 @@ export class AuthHttp {
       headers.set('Access-Control-Expose-Headers', bookRouteMethods
         ? 'Iqra-Request-Id, Accept-Ranges, Content-Range, Content-Length, Retry-After'
         : shardMethods
-          ? 'Iqra-Request-Id, ETag, X-Iqra-Sync-Revision, Retry-After'
+          ? 'Iqra-Request-Id, ETag, X-Iqra-Sync-Revision, X-Iqra-Active-Peers, Iqra-Config-Version, Retry-After'
           : 'Iqra-Request-Id, Retry-After');
     }
 

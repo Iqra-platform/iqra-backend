@@ -4,6 +4,7 @@ import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
 import { readerAdmin } from './reader-admin';
 import { syncShardMethods } from './sync-shards';
+import { liveTicketReader } from '../adapters/cloudflare/ledger/live-tickets';
 import { booksMethods } from './books';
 import { calendarMethods } from './calendar';
 import { governorShards } from '../core/governor';
@@ -24,7 +25,21 @@ export default {
       shards.getByName(String(shard)).sendDaily(shard, controller.scheduledTime)));
   },
   async fetch(request: Request, env: AuthEnv & ControlEnv): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === '/v1/sync/live') {
+      const headers = { 'Cache-Control': 'no-store' };
+      if (env.AUTH_ENABLED !== 'true' || !env.READER_LEDGER) return new Response(null, { status: 404, headers });
+      if (request.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, Allow: 'GET' } });
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return Response.json({ error: 'bad_request' }, { status: 400, headers });
+      const origin = request.headers.get('Origin');
+      if (origin && origin !== 'https://localhost' && !env.AUTH_WEB_ORIGINS?.split(',').map(value => value.trim()).includes(origin)) {
+        return Response.json({ error: 'csrf_failed' }, { status: 403, headers });
+      }
+      const rk = liveTicketReader(url.searchParams.get('ticket'));
+      if (!rk || url.searchParams.getAll('ticket').length !== 1) return Response.json({ error: 'session_revoked' }, { status: 401, headers });
+      return env.READER_LEDGER.getByName(rk).fetch(request);
+    }
     if (path === '/v1/health') {
       if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
       return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
