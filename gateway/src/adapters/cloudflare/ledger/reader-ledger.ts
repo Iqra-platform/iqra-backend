@@ -4,7 +4,7 @@ import { limits, type LimitKey } from '@iqra/contracts/limits';
 import { featureError, resolveLimit, type ControlSnapshot, type SwitchKey } from '../../../core/control';
 import { isBudgetKey, protectionExpired, type BudgetObservation } from '../../../core/protection';
 import {
-  LedgerFailure, type AccountState, type Actual, type CostedOp, type Ctx, type DeviceInfo,
+  LedgerFailure, type LedgerError, type AccountState, type Actual, type CostedOp, type Ctx, type DeviceInfo,
   type GatewayEvent, type MeView, type Plan, type Reservation, type SignInInput,
 } from '../../../core/types';
 import { isCostedKind, minuteMs, operationPolicy, utcDay, validActual, type UsageDeltas, type UsageSeed } from '../../../core/usage';
@@ -27,6 +27,7 @@ import { GoogleOAuthFailure } from '../../../ports/services';
 import { SqliteShards, type ShardStateView } from './shard-repository';
 import type { ListedShard } from '../../google/sync-drive';
 import { isValidShardName } from '../../../core/shards';
+import { LiveTickets, liveTicketReader, liveTicketTtlMs, type LiveAttachment } from './live-tickets';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -52,6 +53,9 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly crypto = new WebCrypto(new Map());
   private readonly tokens = new RefreshTokens(this.crypto);
   private readonly recent = new Map<string, Retry>();
+  private readonly liveTickets = new LiveTickets();
+  private readonly recentPeers = new Map<string, { sid: string; lastSeenAt: number }>();
+  private peerTtlMs = 600_000;
   private readonly settings = cachedControl(this.env.CONTROL);
   private readonly usage = new SqliteUsage(this.sql);
   private readonly shards = new SqliteShards(this.ctx.storage);
@@ -89,8 +93,171 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   constructor(ctx: DurableObjectState, env: ReaderLedgerEnv) {
     super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     migrate(ctx.storage);
     if (this.maintenance) ctx.storage.transactionSync(() => this.maintenance!.schedule());
+  }
+
+  /** Authenticated shard traffic is the presence signal, with no extra SQLite writes. */
+  async observeSync(reference: SessionReference): Promise<LedgerReply<number>> {
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const peersBefore = this.recentPeers.size;
+    this.reconcileLiveSockets(now, settings);
+    const denied = this.featureDenied(account, 'sync.enabled', settings, now);
+    if (denied) return { ok: false, error: denied };
+    this.peerTtlMs = this.numericLimit(account.plan, 'sync.live.peerTtlSec', now, settings) * 1000;
+    this.prunePeers(now);
+    const changed = peersBefore !== this.recentPeers.size || this.recentPeers.get(reference.iid)?.sid !== reference.sid;
+    this.recentPeers.set(reference.iid, { sid: reference.sid, lastSeenAt: now });
+    if (changed) this.notifyPeers(now);
+    return { ok: true, data: this.peerCount(reference.iid) };
+  }
+
+  async issueLiveTicket(reference: SessionReference): Promise<LedgerReply<{ ticket: string; expiresInSec: number }>> {
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    const denied = this.liveDenied(account, now, settings);
+    if (denied) return { ok: false, error: denied };
+    const ticket = await this.liveTickets.issue(account.rk, reference, () => !!this.authorized(reference, Date.now()));
+    return ticket ? { ok: true, data: { ticket, expiresInSec: liveTicketTtlMs / 1000 } } : fail('session_revoked');
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const token = url.searchParams.get('ticket');
+    const headers = { 'Cache-Control': 'no-store' };
+    if (url.pathname !== '/v1/sync/live' || request.method !== 'GET' || request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'bad_request' }, { status: 400, headers });
+    }
+    if (!token || liveTicketReader(token) !== this.ctx.id.name) return Response.json({ error: 'session_revoked' }, { status: 401, headers });
+    const reference = await this.liveTickets.consume(token);
+    if (!reference) return Response.json({ error: 'session_revoked' }, { status: 401, headers });
+    const settings = await this.settings();
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return Response.json({ error: 'session_revoked' }, { status: 401, headers });
+    const denied = this.liveDenied(account, now, settings);
+    if (denied) return Response.json({ error: denied.code }, { status: 403, headers });
+    this.reconcileLiveSockets(now, settings);
+    this.peerTtlMs = this.numericLimit(account.plan, 'sync.live.peerTtlSec', now, settings) * 1000;
+    for (const ws of this.openSockets()) {
+      if (this.attachment(ws).installId === reference.iid) this.closeSocket(ws, 1000, 'reconnected');
+    }
+    const cap = this.numericLimit(account.plan, 'sync.live.maxSocketsPerReader', now, settings);
+    if (this.openSockets().length >= cap) return Response.json({ error: 'plan_upgrade_required' }, { status: 403, headers });
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [reference.sid, reference.iid]);
+    server.serializeAttachment({ sid: reference.sid, installId: reference.iid, connectedAt: now } satisfies LiveAttachment);
+    this.recentPeers.set(reference.iid, { sid: reference.sid, lastSeenAt: now });
+    this.prunePeers(now);
+    this.sendSocket(server, { type: 'hello', revision: this.shards.revision(), activePeers: this.peerCount(reference.iid) });
+    this.notifyPeers(now, server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    // Exact keepalive frames receive the edge auto-response without waking this object.
+    const now = Date.now();
+    const settings = await this.settings();
+    if (!this.reconcileLiveSockets(now, settings).includes(ws)) return;
+    const attachment = this.attachment(ws);
+    const minute = Math.floor(now / minuteMs);
+    attachment.frames = attachment.frameMinute === minute ? (attachment.frames ?? 0) + 1 : 1;
+    attachment.frameMinute = minute;
+    const size = typeof message === 'string' ? new TextEncoder().encode(message).byteLength : message.byteLength;
+    if (size > 4096 || attachment.frames > 20) this.closeSocket(ws, 1008, 'invalid_frames');
+    else ws.serializeAttachment(attachment);
+  }
+
+  webSocketClose(ws: WebSocket, code: number, reason: string): void {
+    try {
+      if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) ws.close(code, reason);
+      else ws.close();
+    } catch { /* the peer may already have disconnected */ }
+    const attachment = this.attachment(ws);
+    if (!this.openSockets().some(other => other !== ws && this.attachment(other).installId === attachment.installId)) {
+      this.recentPeers.delete(attachment.installId);
+    }
+    this.notifyPeers(Date.now(), ws);
+  }
+
+  webSocketError(ws: WebSocket): void {
+    this.closeSocket(ws, 1011, 'socket_error');
+    this.webSocketClose(ws, 1011, 'socket_error');
+  }
+
+  private liveDenied(account: Account, now: number, settings: ControlSnapshot): LedgerError | undefined {
+    return this.featureDenied(account, 'sync.enabled', settings, now)
+      ?? this.featureDenied(account, 'sync.live.switch', settings, now)
+      ?? (this.numericLimit(account.plan, 'sync.live.maxSocketsPerReader', now, settings) > 0 ? undefined : { code: 'plan_upgrade_required' });
+  }
+
+  private attachment(ws: WebSocket): LiveAttachment {
+    return ws.deserializeAttachment() as LiveAttachment;
+  }
+
+  private openSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter(ws => ws.readyState === WebSocket.OPEN);
+  }
+
+  private peerCount(installId: string): number {
+    const peers = new Set(this.recentPeers.keys());
+    for (const ws of this.openSockets()) peers.add(this.attachment(ws).installId);
+    peers.delete(installId);
+    return peers.size;
+  }
+
+  private prunePeers(now: number): void {
+    for (const [installId, peer] of this.recentPeers) {
+      if (now - peer.lastSeenAt >= this.peerTtlMs || !live(this.session(peer.sid), now)) this.recentPeers.delete(installId);
+    }
+  }
+
+  private closeSocket(ws: WebSocket, code: number, reason: string): void {
+    try { ws.close(code, reason); } catch { /* disconnected */ }
+  }
+
+  private sendSocket(ws: WebSocket, frame: object): void {
+    try { ws.send(JSON.stringify(frame)); } catch { this.closeSocket(ws, 1011, 'socket_error'); }
+  }
+
+  private reconcileLiveSockets(now: number, settings?: ControlSnapshot): WebSocket[] {
+    const account = this.account();
+    const disabled = account && (account.state === 'blocked' || account.state === 'suspended' && !protectionExpired(account.state, account.state_until, now)
+      || (settings && this.liveDenied(account, now, settings)));
+    const sockets: WebSocket[] = [];
+    for (const ws of this.openSockets()) {
+      const attachment = this.attachment(ws);
+      const session = this.session(attachment.sid);
+      if (!account || account.state === 'deleting' || !live(session, now) || session.install_id !== attachment.installId) {
+        this.closeSocket(ws, 4401, 'session_revoked');
+      } else if (disabled) this.closeSocket(ws, 4403, 'feature_disabled');
+      else sockets.push(ws);
+    }
+    if (account && settings && !disabled) {
+      const cap = this.numericLimit(account.plan, 'sync.live.maxSocketsPerReader', now, settings);
+      sockets.sort((a, b) => this.attachment(b).connectedAt - this.attachment(a).connectedAt);
+      for (const ws of sockets.splice(cap)) this.closeSocket(ws, 4403, 'feature_disabled');
+    }
+    this.prunePeers(now);
+    return sockets;
+  }
+
+  private notifyPeers(now: number, exclude?: WebSocket): void {
+    for (const ws of this.reconcileLiveSockets(now)) {
+      if (ws !== exclude) this.sendSocket(ws, { type: 'peers.changed', activePeers: this.peerCount(this.attachment(ws).installId) });
+    }
+  }
+
+  private broadcastShard(sourceInstallId: string, name: string, revision: number, now: number): void {
+    for (const ws of this.reconcileLiveSockets(now)) {
+      if (this.attachment(ws).installId !== sourceInstallId) this.sendSocket(ws, { type: 'sync.changed', revision, shards: [name], sourceInstallId });
+    }
   }
 
   async alarm(): Promise<void> {
@@ -106,7 +273,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     const sealed = grant && Uint8Array.from(base64url.decode(grant.refreshEnc)).buffer;
     const now = Date.now();
     this.pruneRetries(now);
-    return this.ctx.storage.transactionSync(() => {
+    const reply = this.ctx.storage.transactionSync((): LedgerReply<SessionResult> => {
       const current = this.account();
       if (current?.state === 'deleting') return fail('session_revoked');
       if (current?.state === 'blocked') return { ok: false, error: {
@@ -163,6 +330,8 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.maintenance?.schedule();
       return { ok: true, data: session };
     });
+    if (reply.ok) this.notifyPeers(now);
+    return reply;
   }
 
   async refresh(rk: string, token: string, device: DeviceInfo): Promise<LedgerReply<SessionResult>> {
@@ -196,7 +365,10 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.maintenance?.schedule();
       return { ok: true, data: { session, retry: { priorHash: row.refresh_hash, deadline: now + retryWindowMs, session } } };
     });
-    if (revoked) this.recent.delete(parts.sid);
+    if (revoked) {
+      this.recent.delete(parts.sid);
+      this.notifyPeers(now);
+    }
     if (!reply.ok) return reply;
     if (reply.data.retry) {
       const retry = reply.data.retry;
@@ -306,6 +478,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
         return { ok: false, error: error.detail };
       }
     });
+    if (this.openSockets().length) this.reconcileLiveSockets(now, settings);
     return result.ok ? result.data : result;
   }
 
@@ -341,6 +514,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     if (count > limitValue) {
       const observation = { key: limit, value: count, limitValue, window: 'minute', retryAt: (minute + 1) * minuteMs } as const;
       const hit = this.usageCommand(() => this.recordBudgetHit(account, observation, 'sync.check', now, settings));
+      if (this.openSockets().length) this.reconcileLiveSockets(now, settings);
       return hit.ok ? { ok: false, error: new BudgetLimitFailure(observation, now).detail } : hit;
     }
     this.syncChecks = { minute, count };
@@ -476,6 +650,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     this.shardLeases.delete(input.name);
     const committed = this.shards.commit(input.name, input.driveFileId, active.currentRev, input.sizeBytes, now);
     this.commit(ctx, input.resId, { driveUnits: 50, bytes: input.sizeBytes });
+    this.broadcastShard(ctx.installId, input.name, committed.revision, now);
     return { ok: true, data: committed };
   }
 
@@ -561,6 +736,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       }
       this.maintenance?.schedule();
     });
+    this.notifyPeers(now);
     return { ok: true, data: undefined };
   }
 
@@ -572,12 +748,13 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.revokeSession(targetSid, now);
       this.maintenance?.schedule();
     });
+    this.notifyPeers(now);
     return { ok: true, data: undefined };
   }
 
   deleteAccount(reference: SessionReference, wipe: boolean): LedgerReply<{ id: string }> {
     const now = Date.now();
-    return this.ctx.storage.transactionSync(() => {
+    const reply = this.ctx.storage.transactionSync((): LedgerReply<{ id: string }> => {
       const account = this.authorized(reference, now);
       if (!account) return fail('session_revoked');
       if (!this.maintenance || this.deletion.revocationPending()) return fail('busy');
@@ -590,10 +767,12 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.recent.clear();
       return { ok: true, data: { id: ticket } };
     });
+    if (reply.ok) this.notifyPeers(now);
+    return reply;
   }
 
-  admin(command: ReaderCommand, delivery: AdminDelivery): LedgerReply<{ accountId: string }> {
-    return this.ctx.storage.transactionSync(() => {
+  async admin(command: ReaderCommand, delivery: AdminDelivery): Promise<LedgerReply<{ accountId: string }>> {
+    const reply = this.ctx.storage.transactionSync((): LedgerReply<{ accountId: string }> => {
       const now = Date.now();
       const account = this.account();
       if (!account || account.state === 'deleting' || (delivery.signedAt + 1) * 1000 <= account.created_at) return fail('not_found');
@@ -677,6 +856,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       this.maintenance?.schedule();
       return { ok: true, data: { accountId: account.account_id } };
     });
+    if (reply.ok && this.openSockets().length) {
+      // The admin mutation is already committed. A failed settings read must not turn it into a failed mutation.
+      const settings = await this.settings().catch(() => undefined);
+      if (settings) this.reconcileLiveSockets(Date.now(), settings);
+      else for (const ws of this.openSockets()) this.closeSocket(ws, 4403, 'feature_disabled');
+      this.notifyPeers(Date.now());
+    }
+    return reply;
   }
 
   customerUsage(accountId: string) {

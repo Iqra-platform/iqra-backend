@@ -237,7 +237,7 @@ export interface components {
     schemas: {
         Error: {
             /** @enum {string} */
-            error: "bad_request" | "token_expired" | "session_revoked" | "reauth_required" | "scope_required" | "account_suspended" | "csrf_failed" | "feature_disabled" | "not_found" | "consent_required" | "conflict" | "shard_locked" | "reset_required" | "too_large" | "range_not_satisfiable" | "rate_limited" | "google_error" | "busy";
+            error: "bad_request" | "token_expired" | "session_revoked" | "reauth_required" | "scope_required" | "account_suspended" | "csrf_failed" | "feature_disabled" | "plan_upgrade_required" | "not_found" | "consent_required" | "conflict" | "shard_locked" | "reset_required" | "too_large" | "range_not_satisfiable" | "rate_limited" | "google_error" | "busy";
             message: string;
             retryAfterSec?: number;
             limit?: string;

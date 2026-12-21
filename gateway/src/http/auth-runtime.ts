@@ -90,6 +90,16 @@ export async function buildAuth(
   const syncShards: { ledger: SyncShardsLedger; drive: SyncShardsDrive } = {
     ledger: {
       googleAccessToken,
+      observeSync: async identity => {
+        const reply = await namespace.getByName(identity.rk).observeSync(identity);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
+      issueLiveTicket: async identity => {
+        const reply = await namespace.getByName(identity.rk).issueLiveTicket(identity);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+        return reply.data;
+      },
       getSyncState: async (identity, ctx) => {
         const reply = await namespace.getByName(identity.rk).getSyncState(identity, ctx);
         if (!reply.ok) throw new LedgerFailure(reply.error);

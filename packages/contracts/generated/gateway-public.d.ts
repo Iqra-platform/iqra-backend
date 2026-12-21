@@ -333,6 +333,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sync/live-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Issue a single-use, 60-second live sync upgrade ticket */
+        post: operations["issueLiveTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sync/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Upgrade a single-use ticket to a live sync WebSocket */
+        get: operations["upgradeLiveSync"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/books/uploads": {
         parameters: {
             query?: never;
@@ -570,7 +604,7 @@ export interface components {
         };
         Error: {
             /** @enum {string} */
-            error: "bad_request" | "token_expired" | "session_revoked" | "reauth_required" | "scope_required" | "account_suspended" | "csrf_failed" | "feature_disabled" | "not_found" | "consent_required" | "conflict" | "shard_locked" | "reset_required" | "too_large" | "range_not_satisfiable" | "rate_limited" | "google_error" | "busy";
+            error: "bad_request" | "token_expired" | "session_revoked" | "reauth_required" | "scope_required" | "account_suspended" | "csrf_failed" | "feature_disabled" | "plan_upgrade_required" | "not_found" | "consent_required" | "conflict" | "shard_locked" | "reset_required" | "too_large" | "range_not_satisfiable" | "rate_limited" | "google_error" | "busy";
             message: string;
             retryAfterSec?: number;
             limit?: string;
@@ -2141,6 +2175,8 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
+                    /** @description Number of other recently active installs of this reader */
+                    "X-Iqra-Active-Peers"?: number;
                     /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
@@ -2164,6 +2200,8 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
+                    /** @description Number of other recently active installs of this reader */
+                    "X-Iqra-Active-Peers"?: number;
                     /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
@@ -2196,6 +2234,8 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
+                    /** @description Number of other recently active installs of this reader */
+                    "X-Iqra-Active-Peers"?: number;
                     /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
@@ -2243,6 +2283,8 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
+                    /** @description Number of other recently active installs of this reader */
+                    "X-Iqra-Active-Peers"?: number;
                     /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
@@ -2295,6 +2337,8 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
+                    /** @description Number of other recently active installs of this reader */
+                    "X-Iqra-Active-Peers"?: number;
                     /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
@@ -2317,6 +2361,77 @@ export interface operations {
             403: components["responses"]["Error403Sync"];
             413: components["responses"]["Error413Sync"];
             429: components["responses"]["Error429Sync"];
+        };
+    };
+    issueLiveTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
+                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ephemeral ticket for an eligible authenticated session */
+            200: {
+                headers: {
+                    /** @description Number of other recently active installs of this reader */
+                    "X-Iqra-Active-Peers"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ticket: string;
+                        /** @constant */
+                        expiresInSec: 60;
+                    };
+                };
+            };
+            401: components["responses"]["Error401Sync"];
+            /** @description Feature disabled, account suspended, or plan_upgrade_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["Error503Sync"];
+        };
+    };
+    upgradeLiveSync: {
+        parameters: {
+            query: {
+                ticket: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hibernatable WebSocket established, carrying invalidation and presence frames only */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Error400Sync"];
+            401: components["responses"]["Error401Sync"];
+            /** @description Feature or plan unavailable, socket cap reached, or origin refused */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     startUpload: {
@@ -2772,7 +2887,7 @@ export interface operations {
                      *         {
                      *           "platform": "android",
                      *           "values": {
-                     *             "sync.poll.visibleSec": 300
+                     *             "sync.live.fallbackPollSec": 20
                      *           }
                      *         }
                      *       ]
