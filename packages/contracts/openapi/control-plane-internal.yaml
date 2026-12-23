@@ -733,6 +733,7 @@ components:
           - account_suspended
           - csrf_failed
           - feature_disabled
+          - plan_upgrade_required
           - not_found
           - consent_required
           - conflict

@@ -842,6 +842,11 @@ paths:
               schema:
                 type: string
                 minLength: 1
+            X-Iqra-Active-Peers:
+              description: Number of other recently active installs of this reader
+              schema:
+                type: integer
+                minimum: 0
             X-Iqra-Sync-Revision:
               description: Latest committed shard revision
               schema:
@@ -861,6 +866,11 @@ paths:
               schema:
                 type: string
                 minLength: 1
+            X-Iqra-Active-Peers:
+              description: Number of other recently active installs of this reader
+              schema:
+                type: integer
+                minimum: 0
             X-Iqra-Sync-Revision:
               description: Latest committed shard revision
               schema:
@@ -904,6 +914,11 @@ paths:
               schema:
                 type: string
                 minLength: 1
+            X-Iqra-Active-Peers:
+              description: Number of other recently active installs of this reader
+              schema:
+                type: integer
+                minimum: 0
             X-Iqra-Sync-Revision:
               description: Latest committed shard revision
               schema:
@@ -980,6 +995,11 @@ paths:
               schema:
                 type: string
                 minLength: 1
+            X-Iqra-Active-Peers:
+              description: Number of other recently active installs of this reader
+              schema:
+                type: integer
+                minimum: 0
             X-Iqra-Sync-Revision:
               description: Latest committed shard revision
               schema:
@@ -1084,6 +1104,11 @@ paths:
               schema:
                 type: string
                 minLength: 1
+            X-Iqra-Active-Peers:
+              description: Number of other recently active installs of this reader
+              schema:
+                type: integer
+                minimum: 0
             X-Iqra-Sync-Revision:
               description: Latest committed shard revision
               schema:
@@ -1105,6 +1130,70 @@ paths:
           $ref: '#/components/responses/Error413Sync'
         '429':
           $ref: '#/components/responses/Error429Sync'
+  /sync/live-ticket:
+    post:
+      operationId: issueLiveTicket
+      summary: Issue a single-use, 60-second live sync upgrade ticket
+      parameters:
+      - $ref: '#/components/parameters/IqraInstallId'
+      - $ref: '#/components/parameters/IqraAppVersion'
+      responses:
+        '200':
+          description: Ephemeral ticket for an eligible authenticated session
+          headers:
+            X-Iqra-Active-Peers:
+              description: Number of other recently active installs of this reader
+              schema:
+                type: integer
+                minimum: 0
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ticket, expiresInSec]
+                properties:
+                  ticket:
+                    type: string
+                    pattern: '^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{32}$'
+                  expiresInSec:
+                    type: integer
+                    const: 60
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          description: Feature disabled, account suspended, or plan_upgrade_required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/Error503Sync'
+  /sync/live:
+    get:
+      operationId: upgradeLiveSync
+      summary: Upgrade a single-use ticket to a live sync WebSocket
+      security: []
+      parameters:
+      - name: ticket
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{32}$'
+      responses:
+        '101':
+          description: Hibernatable WebSocket established, carrying invalidation and presence frames only
+        '400':
+          $ref: '#/components/responses/Error400Sync'
+        '401':
+          $ref: '#/components/responses/Error401Sync'
+        '403':
+          description: Feature or plan unavailable, socket cap reached, or origin refused
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /books/uploads:
     post:
       operationId: startUpload
@@ -1691,7 +1780,7 @@ paths:
                 rules:
                 - platform: android
                   values:
-                    sync.poll.visibleSec: 300
+                    sync.live.fallbackPollSec: 20
           headers:
             Iqra-Request-Id:
               description: Identifier for this request
@@ -1834,6 +1923,7 @@ components:
           - account_suspended
           - csrf_failed
           - feature_disabled
+          - plan_upgrade_required
           - not_found
           - consent_required
           - conflict

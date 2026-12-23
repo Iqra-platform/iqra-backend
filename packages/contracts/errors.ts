@@ -7,6 +7,7 @@ export const errors = {
   account_suspended: { status: 403, message: "Account suspended" },
   csrf_failed: { status: 403, message: "CSRF check failed" },
   feature_disabled: { status: 403, message: "Feature temporarily disabled" },
+  plan_upgrade_required: { status: 403, message: "Live sync unavailable on this plan" },
   not_found: { status: 404, message: "Resource not found" },
   consent_required: { status: 409, message: "Google consent required" },
   conflict: { status: 409, message: "Revision or operation conflict" },
