@@ -32,6 +32,7 @@ import { CheckpointAlarm } from './checkpoint-alarm';
 import { EncryptedCheckpointFile } from './checkpoint-file';
 import { GoogleCheckpointDrive } from '../../google/checkpoint-drive';
 import { GoogleOAuth } from '../../google/oauth';
+import { GoogleOAuthFailure } from '../../../ports/services';
 import { SqliteShards, type ShardStateView } from './shard-repository';
 import type { ListedShard } from '../../google/sync-drive';
 import { isValidShardName } from '../../../core/shards';
@@ -623,7 +624,18 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
       await codec.open(new Uint8Array(row.refresh_enc), row.key_version),
     );
     const oauth = new GoogleOAuth({ clientId: this.env.GOOGLE_CLIENT_ID, clientSecret: this.env.GOOGLE_CLIENT_SECRET });
-    const fresh = await oauth.refresh(refreshToken);
+    let fresh: { accessToken: string; expiresAt: number };
+    try {
+      fresh = await oauth.refresh(refreshToken);
+    } catch (error) {
+      if (error instanceof GoogleOAuthFailure) {
+        if (error.code === 'reauth_required') {
+          this.sql.exec("UPDATE google_grant SET status = 'invalid', access_enc = NULL, access_expires_at = NULL WHERE id = 1");
+        }
+        return fail(error.code);
+      }
+      throw error;
+    }
     const sealed = Uint8Array.from(await codec.seal(new TextEncoder().encode(fresh.accessToken), 1)).buffer;
     this.sql.exec(
       'UPDATE google_grant SET access_enc = ?, access_expires_at = ?, last_refresh_at = ? WHERE id = 1',
@@ -1026,7 +1038,7 @@ function parseOverride(value: string): unknown {
   }
 }
 
-function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found' | 'busy'): { ok: false; error: { code: typeof error } } {
+function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found' | 'busy' | 'reauth_required' | 'google_error'): { ok: false; error: { code: typeof error } } {
   return { ok: false, error: { code: error } };
 }
 
