@@ -1038,7 +1038,7 @@ function parseOverride(value: string): unknown {
   }
 }
 
-function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found' | 'busy'): { ok: false; error: { code: typeof error } } {
+function fail(error: 'session_revoked' | 'bad_request' | 'consent_required' | 'not_found' | 'busy' | 'reauth_required' | 'google_error'): { ok: false; error: { code: typeof error } } {
   return { ok: false, error: { code: error } };
 }
 
