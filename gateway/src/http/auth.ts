@@ -172,16 +172,28 @@ export class AuthHttp {
       if (route) return Response.json({ error: 'busy' }, { status: 503, headers });
       if (shardMethods && this.deps.syncShards) {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
+        const shardMetrics = {
+          driveUnits: 0,
+          driveRequests: 0,
+          driveOps: {},
+          syncWrites: 0,
+          upBytes: 0,
+          downBytes: 0,
+        };
         const response = await handleSyncShards(
-          request, path, identity, requestId, headers, this.deps.syncShards.ledger, this.deps.syncShards.drive,
+          request, path, identity, requestId, headers, this.deps.syncShards.ledger, this.deps.syncShards.drive, shardMetrics,
         );
         if (response) {
           const ok = response.status >= 200 && response.status < 300;
           if (path === '/v1/sync/state') {
             return track(response, response.status === 304 ? 'state304' : 'state200', {
+              driveUnits: shardMetrics.driveUnits,
+              driveRequests: shardMetrics.driveRequests,
+              driveOps: shardMetrics.driveOps,
+              downBytes: shardMetrics.downBytes,
               syncChecks: response.status === 304 || ok ? 1 : 0,
               estSqliteReads: 2,
-              estSqliteWrites: 0,
+              estSqliteWrites: shardMetrics.driveRequests > 0 ? 1 : 0,
             });
           }
           if (path === '/v1/sync/live-ticket') {
@@ -189,18 +201,26 @@ export class AuthHttp {
           }
           if (path === '/v1/sync/batch') {
             return track(response, 'batch', {
-              driveUnits: ok ? 50 : 0,
-              syncWrites: ok ? 1 : 0,
+              driveUnits: shardMetrics.driveUnits,
+              driveRequests: shardMetrics.driveRequests,
+              driveOps: shardMetrics.driveOps,
+              syncWrites: shardMetrics.syncWrites,
+              upBytes: shardMetrics.upBytes || upBytes,
+              downBytes: shardMetrics.downBytes,
               estSqliteReads: 3,
-              estSqliteWrites: ok ? 2 : 0,
+              estSqliteWrites: shardMetrics.syncWrites * 2,
             });
           }
           const isPut = method === 'PUT';
           return track(response, isPut ? 'shardPut' : 'shardGet', {
-            driveUnits: ok ? (isPut ? 50 : 200) : 0,
-            syncWrites: ok && isPut ? 1 : 0,
+            driveUnits: shardMetrics.driveUnits,
+            driveRequests: shardMetrics.driveRequests,
+            driveOps: shardMetrics.driveOps,
+            syncWrites: shardMetrics.syncWrites,
+            upBytes: shardMetrics.upBytes || upBytes,
+            downBytes: shardMetrics.downBytes,
             estSqliteReads: isPut ? 3 : 2,
-            estSqliteWrites: ok && isPut ? 2 : 0,
+            estSqliteWrites: shardMetrics.syncWrites * 2,
           });
         }
       }
@@ -211,8 +231,19 @@ export class AuthHttp {
         );
         if (response) {
           const ok = response.status >= 200 && response.status < 300;
-          const driveUnits = !ok ? 0 : method === 'GET' ? 200 : method === 'POST' ? 50 : 0;
-          return track(response, 'books', { driveUnits, estSqliteReads: 2, estSqliteWrites: ok ? 1 : 0 });
+          const driveUnits = !ok ? 0 : method === 'GET' ? 200 : method === 'POST' ? 50 : method === 'DELETE' ? 5 : 0;
+          const driveOps = !ok ? undefined
+            : method === 'GET' ? { bookDownload: 1 }
+            : method === 'POST' ? { bookUpload: 1 }
+            : method === 'DELETE' ? { bookDelete: 1 }
+            : undefined;
+          return track(response, 'books', {
+            driveUnits,
+            driveRequests: ok ? 1 : 0,
+            driveOps,
+            estSqliteReads: 2,
+            estSqliteWrites: ok ? 1 : 0,
+          });
         }
       }
       if (calendarRouteMethods && this.deps.calendar) {
@@ -222,12 +253,22 @@ export class AuthHttp {
         );
         if (response) {
           const ok = response.status >= 200 && response.status < 300;
-          return track(response, 'calendar', { driveUnits: ok ? 1 : 0, estSqliteReads: 1, estSqliteWrites: ok ? 1 : 0 });
+          return track(response, 'calendar', {
+            driveUnits: ok ? 1 : 0,
+            driveRequests: ok ? 1 : 0,
+            driveOps: ok ? { calendar: 1 } : undefined,
+            estSqliteReads: 1,
+            estSqliteWrites: ok ? 1 : 0,
+          });
         }
       }
       if (path === '/v1/me') {
-        return track(Response.json(await this.deps.ledger.me(identity.rk, identity), { headers }), 'other', {
-          estSqliteReads: 3, estSqliteWrites: 1,
+        const mePayload = JSON.stringify(await this.deps.ledger.me(identity.rk, identity));
+        headers.set('Content-Type', 'application/json');
+        return track(new Response(mePayload, { status: 200, headers }), 'other', {
+          downBytes: new TextEncoder().encode(mePayload).byteLength,
+          estSqliteReads: 3,
+          estSqliteWrites: 1,
         });
       }
 

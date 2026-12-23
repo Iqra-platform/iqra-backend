@@ -3,6 +3,16 @@ import { LedgerFailure, type Ctx, type GoogleToken } from '../core/types';
 import type { SessionIdentity } from '../adapters/crypto/access-jwt';
 import type { ShardStateView } from '../adapters/cloudflare/ledger/shard-repository';
 import { DriveSyncFailure, type ListedShard, type ReadShardResult } from '../adapters/google/sync-drive';
+import type { DevDriveOpDeltas } from '../adapters/cloudflare/ledger/dev-usage-lab';
+
+export type SyncShardMetrics = {
+  driveUnits: number;
+  driveRequests: number;
+  driveOps: DevDriveOpDeltas;
+  syncWrites: number;
+  upBytes: number;
+  downBytes: number;
+};
 
 export type SyncShardsDrive = {
   listShards(token: GoogleToken): Promise<ListedShard[]>;
@@ -45,6 +55,7 @@ export async function handleSyncShards(
   headers: Headers,
   ledger: SyncShardsLedger,
   drive: SyncShardsDrive,
+  metrics?: SyncShardMetrics,
 ): Promise<Response | null> {
   const ctx: Ctx = { sid: identity.sid, installId: identity.iid, requestId, limitsVersion: 1, now: Date.now() };
   try {
@@ -59,13 +70,21 @@ export async function handleSyncShards(
         const token = await ledger.googleAccessToken(identity);
         const listed = await drive.listShards(token);
         state = await ledger.adoptShards(identity, listed);
+        if (metrics) {
+          metrics.driveUnits += 100;
+          metrics.driveRequests += 1;
+          metrics.driveOps.stateList = (metrics.driveOps.stateList ?? 0) + 1;
+        }
       }
       headers.set('X-Iqra-Sync-Revision', String(state.revision));
       const ifNoneMatch = parseRevisionHeader(request.headers.get('If-None-Match'));
       if (ifNoneMatch !== null && ifNoneMatch === state.revision) {
         return new Response(null, { status: 304, headers });
       }
-      return Response.json({ revision: state.revision, shards: state.shards }, { headers });
+      const payload = JSON.stringify({ revision: state.revision, shards: state.shards });
+      if (metrics) metrics.downBytes += textEncoder.encode(payload).byteLength;
+      headers.set('Content-Type', 'application/json');
+      return new Response(payload, { status: 200, headers });
     }
 
     const match = shardRoutePattern.exec(path);
@@ -89,6 +108,12 @@ export async function handleSyncShards(
         if (result.status === 404) {
           return Response.json({ error: 'not_found' }, { status: 404, headers });
         }
+        if (metrics) {
+          metrics.driveUnits += 200;
+          metrics.driveRequests += 1;
+          metrics.driveOps.shardRead = (metrics.driveOps.shardRead ?? 0) + 1;
+          metrics.downBytes += textEncoder.encode(result.body).byteLength;
+        }
         headers.set('Content-Type', 'application/json');
         headers.set('ETag', formatEtag(shard.rev));
         return new Response(result.body, { status: 200, headers });
@@ -102,11 +127,21 @@ export async function handleSyncShards(
         if (!isJsonObject(raw)) {
           return Response.json({ error: 'bad_request', message: 'Shard body must be a JSON object' }, { status: 400, headers });
         }
-        const sizeBytes = new TextEncoder().encode(raw).byteLength;
+        const sizeBytes = textEncoder.encode(raw).byteLength;
+        if (metrics) metrics.upBytes += sizeBytes;
         const result = await writeOneShard(identity, ctx, name, expectedRev, raw, sizeBytes, ledger, drive);
         if (result.ok) {
+          if (metrics) {
+            metrics.driveUnits += 50;
+            metrics.driveRequests += 1;
+            metrics.driveOps.shardWrite = (metrics.driveOps.shardWrite ?? 0) + 1;
+            metrics.syncWrites += 1;
+          }
           headers.set('X-Iqra-Sync-Revision', String(result.revision));
-          return Response.json({ rev: result.rev, revision: result.revision }, { status: 200, headers });
+          const payload = JSON.stringify({ rev: result.rev, revision: result.revision });
+          if (metrics) metrics.downBytes += textEncoder.encode(payload).byteLength;
+          headers.set('Content-Type', 'application/json');
+          return new Response(payload, { status: 200, headers });
         }
         return Response.json(result.body, { status: result.status, headers });
       }
@@ -130,17 +165,27 @@ export async function handleSyncShards(
           return Response.json({ error: 'bad_request' }, { status: 400, headers });
         }
         const raw = JSON.stringify(content);
-        const sizeBytes = new TextEncoder().encode(raw).byteLength;
+        const sizeBytes = textEncoder.encode(raw).byteLength;
+        if (metrics) metrics.upBytes += sizeBytes;
         const outcome = await writeOneShard(identity, ctx, name, baseRev, raw, sizeBytes, ledger, drive);
         if (outcome.ok) {
           latestRevision = outcome.revision;
+          if (metrics) {
+            metrics.driveUnits += 50;
+            metrics.driveRequests += 1;
+            metrics.driveOps.shardWrite = (metrics.driveOps.shardWrite ?? 0) + 1;
+            metrics.syncWrites += 1;
+          }
           results.push({ name, status: 200, rev: outcome.rev });
         } else {
           results.push({ name, status: outcome.status, ...(outcome.rev !== undefined ? { rev: outcome.rev } : {}) });
         }
       }
       headers.set('X-Iqra-Sync-Revision', String(latestRevision));
-      return Response.json({ results, revision: latestRevision }, { status: 200, headers });
+      const payload = JSON.stringify({ results, revision: latestRevision });
+      if (metrics) metrics.downBytes += textEncoder.encode(payload).byteLength;
+      headers.set('Content-Type', 'application/json');
+      return new Response(payload, { status: 200, headers });
     }
     return null;
   } catch (error) {
@@ -241,6 +286,8 @@ function ledgerErrorResponse(error: LedgerFailure, headers: Headers): Response {
       return Response.json({ error: detail.code }, { status: 400, headers });
   }
 }
+
+const textEncoder = new TextEncoder();
 
 function isJsonObject(raw: string): boolean {
   try {

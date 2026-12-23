@@ -8,6 +8,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.iqra.controlplane.gateway.GatewayClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
@@ -21,6 +23,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @Profile("service")
 class AdminDevUsageController {
+    private static final Logger log = LoggerFactory.getLogger(AdminDevUsageController.class);
     private final JdbcTemplate db;
     private final ObjectProvider<GatewayClient> gateway;
     private final ObjectMapper json;
@@ -47,7 +50,10 @@ class AdminDevUsageController {
         try {
             var response = client.send("GET", "/internal/readers/" + rk + "/dev-usage/" + id, new byte[0]);
             if (response.statusCode() == 404) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            if (response.statusCode() != 200 || response.body().length > 131_072) throw unavailable();
+            if (response.statusCode() != 200 || response.body().length > 131_072) {
+                log.warn("dev_usage_read_unexpected_status status={}", response.statusCode());
+                throw unavailable();
+            }
             var parsed = json.readTree(response.body());
             if (!parsed.isObject() || !id.toString().equals(parsed.path("accountId").asText())) throw unavailable();
             ObjectNode result = (ObjectNode) parsed;
@@ -76,7 +82,10 @@ class AdminDevUsageController {
         try {
             var response = client.send("POST", "/internal/readers/" + rk + "/dev-usage/" + id + "/reset", new byte[0]);
             if (response.statusCode() == 404) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            if (response.statusCode() != 200 || response.body().length > 16_384) throw unavailable();
+            if (response.statusCode() != 200 || response.body().length > 16_384) {
+                log.warn("dev_usage_reset_unexpected_status status={}", response.statusCode());
+                throw unavailable();
+            }
             neonCounters.remove(id);
             return privateResponse(json.readTree(response.body()));
         } catch (InterruptedException interrupted) {
