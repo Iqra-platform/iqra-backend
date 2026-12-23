@@ -48,7 +48,7 @@ export async function signedInternal(
   }
 
   try {
-    const body = json ? await readBody(request) : request.body === null ? new Uint8Array() : null;
+    const body = json ? await readBody(request) : await readEmptyBody(request);
     if (!body) return Response.json({ error: 'bad_request' }, { status: 400, headers });
     const key = await serviceKey(secret, 'verify');
     const path = new URL(request.url).pathname;
@@ -66,6 +66,21 @@ export async function signedInternal(
     }, headers);
   } catch {
     return Response.json({ error: 'busy' }, { status: 503, headers });
+  }
+}
+
+async function readEmptyBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (request.body === null) return new Uint8Array();
+  const reader = request.body.getReader();
+  try {
+    const first = await reader.read();
+    if (first.done || (first.value && first.value.byteLength === 0 && (await reader.read()).done)) {
+      return new Uint8Array();
+    }
+    void reader.cancel().catch(() => undefined);
+    return null;
+  } finally {
+    reader.releaseLock();
   }
 }
 

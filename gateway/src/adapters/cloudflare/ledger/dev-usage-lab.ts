@@ -36,12 +36,27 @@ export type DevRouteKey =
   | 'errors4xx'
   | 'errors5xx';
 
+export const DEV_DRIVE_OP_KEYS = [
+  'stateList',
+  'shardRead',
+  'shardWrite',
+  'bookUpload',
+  'bookDownload',
+  'bookDelete',
+  'calendar',
+] as const;
+
+export type DevDriveOpKey = (typeof DEV_DRIVE_OP_KEYS)[number];
+export type DevDriveOpDeltas = Partial<Record<DevDriveOpKey, number>>;
+
 export type DevLabRecordInput = {
   installId: string;
   platform: 'web' | 'android' | 'unknown';
   route: DevRouteKey;
   status?: number;
   driveUnits?: number;
+  driveRequests?: number;
+  driveOps?: DevDriveOpDeltas;
   syncWrites?: number;
   syncChecks?: number;
   downBytes?: number;
@@ -93,6 +108,7 @@ export type DevLabSnapshot = {
     errors4xx: number;
     errors5xx: number;
     driveUnits: number;
+    driveRequests: number;
     syncWrites: number;
     syncChecks: number;
     downBytes: number;
@@ -100,6 +116,7 @@ export type DevLabSnapshot = {
     estSqliteReads: number;
     estSqliteWrites: number;
   };
+  driveOps: Record<DevDriveOpKey, number>;
   devices: DevLabDeviceView[];
   readerActions: Record<DevActionKey, number>;
 };
@@ -206,6 +223,7 @@ export class SqliteDevUsageLab {
 
     for (const [key, val] of [
       ['driveUnits', input.driveUnits ?? 0],
+      ['driveRequests', input.driveRequests ?? 0],
       ['syncWrites', input.syncWrites ?? 0],
       ['syncChecks', input.syncChecks ?? 0],
       ['downBytes', input.downBytes ?? 0],
@@ -218,6 +236,12 @@ export class SqliteDevUsageLab {
         if (key === 'driveUnits' || key === 'downBytes' || key === 'upBytes') {
           this.bump(devBucket, key, val);
         }
+      }
+    }
+    if (input.driveOps) {
+      for (const key of DEV_DRIVE_OP_KEYS) {
+        const val = input.driveOps[key] ?? 0;
+        if (val > 0) this.bump('drive', key, val);
       }
     }
   }
@@ -277,6 +301,10 @@ export class SqliteDevUsageLab {
       DEV_ACTION_KEYS.map(key => [key, get('actions', key)]),
     ) as Record<DevActionKey, number>;
 
+    const driveOps = Object.fromEntries(
+      DEV_DRIVE_OP_KEYS.map(key => [key, get('drive', key)]),
+    ) as Record<DevDriveOpKey, number>;
+
     return {
       enabled: true,
       accountId,
@@ -300,6 +328,7 @@ export class SqliteDevUsageLab {
         errors4xx: get('total', 'errors4xx'),
         errors5xx: get('total', 'errors5xx'),
         driveUnits: get('total', 'driveUnits'),
+        driveRequests: get('total', 'driveRequests'),
         syncWrites: get('total', 'syncWrites'),
         syncChecks: get('total', 'syncChecks'),
         downBytes: get('total', 'downBytes'),
@@ -307,6 +336,7 @@ export class SqliteDevUsageLab {
         estSqliteReads: get('total', 'estSqliteReads'),
         estSqliteWrites: get('total', 'estSqliteWrites'),
       },
+      driveOps,
       devices,
       readerActions,
     };
