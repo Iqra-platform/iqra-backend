@@ -19,6 +19,7 @@ export type AuthEnv = SupportEnv & {
   READER_LEDGER?: DurableObjectNamespace<ReaderLedger>;
   AUTH_ENABLED?: string;
   ACTIVITY_ENABLED?: string;
+  DEV_METRICS_ENABLED?: string;
   AUTH_GOOGLE_DIAGNOSTICS?: string;
   AUTH_WEB_ORIGINS?: string;
   AUTH_ANDROID_REDIRECT_URIS?: string;
@@ -159,7 +160,20 @@ export async function buildAuth(
     },
     drive: overrides?.calendarDrive ?? new GoogleCalendarClient(googleFetch),
   };
-  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, books, calendar, support: supportClient(env, Date.now, fetch, async (identity) => {
+  const devMetricsEnabled = env.AUTH_JWT_AUDIENCE === 'iqra-dev' || env.DEV_METRICS_ENABLED === 'true';
+  return new AuthHttp({ ledger, jwt, google, verifyNativeAccess, activityEnabled: env.ACTIVITY_ENABLED === 'true', webOrigins: new Set(web), syncShards, books, calendar,
+    devLab: {
+      enabled: devMetricsEnabled,
+      recordRequest: async (rk, input) => {
+        if (!devMetricsEnabled) return;
+        await namespace.getByName(rk).recordDevRequest(input);
+      },
+      recordActions: async (identity, platform, deltas) => {
+        const reply = await namespace.getByName(identity.rk).recordDevActions(identity, platform, deltas);
+        if (!reply.ok) throw new LedgerFailure(reply.error);
+      },
+    },
+    support: supportClient(env, Date.now, fetch, async (identity) => {
       const reply = await namespace.getByName(identity.rk).supportRegistration(identity);
       if (!reply.ok) throw new LedgerFailure(reply.error);
       return reply.data;

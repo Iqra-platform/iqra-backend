@@ -28,6 +28,12 @@ import { SqliteShards, type ShardStateView } from './shard-repository';
 import type { ListedShard } from '../../google/sync-drive';
 import { isValidShardName } from '../../../core/shards';
 import { LiveTickets, liveTicketReader, liveTicketTtlMs, type LiveAttachment } from './live-tickets';
+import {
+  SqliteDevUsageLab,
+  type DevActionDeltas,
+  type DevLabRecordInput,
+  type DevLabSnapshot,
+} from './dev-usage-lab';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -46,7 +52,12 @@ type Session = {
 
 type Retry = { priorHash: ArrayBuffer; deadline: number; session: SessionResult };
 
-type ReaderLedgerEnv = ProviderEnv & DevEventEnv & { CONTROL?: DurableObjectNamespace<Control>; CP_INBOX?: Queue<GatewayEvent> };
+type ReaderLedgerEnv = ProviderEnv & DevEventEnv & {
+  CONTROL?: DurableObjectNamespace<Control>;
+  CP_INBOX?: Queue<GatewayEvent>;
+  AUTH_JWT_AUDIENCE?: string;
+  DEV_METRICS_ENABLED?: string;
+};
 
 export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly sql = this.ctx.storage.sql;
@@ -58,6 +69,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private peerTtlMs = 600_000;
   private readonly settings = cachedControl(this.env.CONTROL);
   private readonly usage = new SqliteUsage(this.sql);
+  private readonly devLab = new SqliteDevUsageLab(this.sql);
   private readonly shards = new SqliteShards(this.ctx.storage);
   private readonly shardLeases = new Map<string, { leaseId: string; resId: string; currentRev: number; expiresAt: number }>();
   private readonly protection = new SqliteProtection(this.sql, now => this.eventId(now));
@@ -157,6 +169,14 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
     this.prunePeers(now);
     this.sendSocket(server, { type: 'hello', revision: this.shards.revision(), activePeers: this.peerCount(reference.iid) });
     this.notifyPeers(now, server);
+    this.safeRecordDev({
+      installId: reference.iid,
+      platform: this.session(reference.sid)?.platform ?? 'unknown',
+      route: 'wsUpgrade',
+      status: 101,
+      estSqliteReads: 2,
+      estSqliteWrites: 0,
+    }, now);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -256,8 +276,58 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
 
   private broadcastShard(sourceInstallId: string, name: string, revision: number, now: number): void {
     for (const ws of this.reconcileLiveSockets(now)) {
-      if (this.attachment(ws).installId !== sourceInstallId) this.sendSocket(ws, { type: 'sync.changed', revision, shards: [name], sourceInstallId });
+      const attachment = this.attachment(ws);
+      if (attachment.installId !== sourceInstallId) {
+        this.sendSocket(ws, { type: 'sync.changed', revision, shards: [name], sourceInstallId });
+        this.safeRecordDev({
+          installId: attachment.installId,
+          platform: this.session(attachment.sid)?.platform ?? 'unknown',
+          route: 'wsBroadcast',
+          estSqliteReads: 1,
+          estSqliteWrites: 0,
+        }, now);
+      }
     }
+  }
+
+  private devMetricsEnabled(): boolean {
+    return this.env.AUTH_JWT_AUDIENCE === 'iqra-dev' || this.env.DEV_METRICS_ENABLED === 'true';
+  }
+
+  private safeRecordDev(input: DevLabRecordInput, now = Date.now()): void {
+    if (!this.devMetricsEnabled()) return;
+    try {
+      this.devLab.recordRequest(input, now);
+    } catch { /* Dev telemetry must never break reader operations. */ }
+  }
+
+  recordDevRequest(input: DevLabRecordInput): void {
+    this.safeRecordDev(input);
+  }
+
+  recordDevActions(reference: SessionReference, platform: 'web' | 'android' | 'unknown', deltas: DevActionDeltas): LedgerReply<void> {
+    if (!this.devMetricsEnabled()) return fail('not_found');
+    const now = Date.now();
+    const account = this.authorized(reference, now);
+    if (!account) return fail('session_revoked');
+    try {
+      this.devLab.recordActions(reference.iid, platform, deltas, now);
+    } catch { /* Dev telemetry must never break reader operations. */ }
+    return { ok: true, data: undefined };
+  }
+
+  devUsage(accountId: string): DevLabSnapshot | null {
+    if (!this.devMetricsEnabled()) return null;
+    const account = this.account();
+    if (!account || account.account_id !== accountId || account.state === 'deleting') return null;
+    return this.devLab.read(accountId, Date.now());
+  }
+
+  resetDevUsage(accountId: string): { startedAt: number; resetAt: number } | null {
+    if (!this.devMetricsEnabled()) return null;
+    const account = this.account();
+    if (!account || account.account_id !== accountId || account.state === 'deleting') return null;
+    return this.devLab.reset(Date.now());
   }
 
   async alarm(): Promise<void> {
