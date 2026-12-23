@@ -37,7 +37,7 @@ export const maxDynamicPlans = 16;
 const validDynamicCode = (code: string) => /^[a-z][a-z0-9_]{1,39}$/.test(code)
   && !['all', 'constructor', 'prototype', 'tostring', 'valueof', 'hasownproperty', 'isprototypeof',
     'propertyisenumerable', 'tolocalestring'].includes(code);
-const fullDynamicLimits = (value: PlanLimits) => configurablePlanKeys.every(key => key.startsWith('usage.overage.') || Object.hasOwn(value, key));
+const fullDynamicLimits = (value: PlanLimits) => configurablePlanKeys.every(key => key.startsWith('usage.overage.') || key.startsWith('sync.live.') || Object.hasOwn(value, key));
 
 export type ControlPatch = {
   controlRevision?: number;
@@ -102,7 +102,9 @@ export function parseControlPatch(value: unknown): ControlPatch | null {
 export function resolveLimit(key: LimitKey, plan: Plan, control: ControlSnapshot, override?: unknown): LimitValue {
   if (limits[key].type === 'boolean' && control.switches[key as SwitchKey] === false) return false;
   if (isLimitValue(key, override)) return override;
-  return control.limits[plan]?.[key] ?? limits[key].defaults[plan];
+  const configured = control.limits[plan]?.[key] ?? limits[key].defaults[plan];
+  // Existing custom plan snapshots predate live sync. Require explicit socket entitlement.
+  return configured ?? (key.startsWith('sync.live.') ? limits[key].defaults.free : configured);
 }
 
 export function featureError(

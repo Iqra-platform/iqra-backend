@@ -601,6 +601,7 @@ export interface components {
         Counters: {
             [key: string]: number;
         };
+        /** @description Effective plan and account limits, including session.maxDevices, sync.live.switch, sync.live.maxSocketsPerReader (zero disables live sync), and sync.live.peerTtlSec. */
         Limits: {
             [key: string]: number | boolean | number[];
         };
