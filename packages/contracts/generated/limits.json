@@ -19,7 +19,7 @@
     "min": 0,
     "max": 20,
     "defaults": {
-      "free": 0,
+      "free": 2,
       "subscriber": 10
     }
   },

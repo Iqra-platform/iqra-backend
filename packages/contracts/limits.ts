@@ -12,7 +12,7 @@ const enabled = { type: 'boolean', defaults: { free: true, subscriber: true } } 
 export const limits = {
   'sync.enabled': enabled,
   'sync.live.switch': enabled,
-  'sync.live.maxSocketsPerReader': integer('sockets', 0, 20, 0, 10),
+  'sync.live.maxSocketsPerReader': integer('sockets', 0, 20, 2, 10),
   'sync.live.peerTtlSec': integer('seconds', 60, 3600, 600),
   'transfer.uploads.enabled': enabled,
   'transfer.downloads.enabled': enabled,

@@ -287,7 +287,7 @@ it('hides retired limits from a stored snapshot while preserving a managed publi
   } finally { clock.mockRestore(); }
 });
 
-it('accepts pre-live custom plans and defaults them to no socket access', () => {
+it('accepts pre-live custom plans and defaults them to free socket access', () => {
   const previous = Object.fromEntries(Object.entries(limits)
     .filter(([key, definition]) => definition.type !== 'boolean' && !key.startsWith('sync.live.'))
     .map(([key, definition]) => [key, definition.defaults.subscriber]));
@@ -295,7 +295,7 @@ it('accepts pre-live custom plans and defaults them to no socket access', () => 
   expect(patch).not.toBeNull();
   const control = { switches: {}, limits: patch!.limits! };
   const plan = 'plus' as Plan;
-  expect(resolveLimit('sync.live.maxSocketsPerReader', plan, control)).toBe(0);
+  expect(resolveLimit('sync.live.maxSocketsPerReader', plan, control)).toBe(2);
   expect(resolveLimit('sync.live.peerTtlSec', plan, control)).toBe(600);
   expect(resolveLimit('sync.live.switch', plan, control)).toBe(true);
   expect(resolveLimit('sync.live.maxSocketsPerReader', 'subscriber', control)).toBe(10);
