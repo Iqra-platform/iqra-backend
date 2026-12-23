@@ -70,8 +70,14 @@ export async function handleSyncShards(
       if (request.method === 'GET') {
         const shard = await ledger.getShard(identity, name);
         const reservation = await ledger.reserve(identity, ctx, { kind: 'shard.read', estimate: { driveUnits: 200, bytes: 0 } });
-        const token = await ledger.googleAccessToken(identity);
-        const result = await drive.readShard(token, shard.driveFileId);
+        let result: Awaited<ReturnType<SyncShardsDrive['readShard']>>;
+        try {
+          const token = await ledger.googleAccessToken(identity);
+          result = await drive.readShard(token, shard.driveFileId);
+        } catch (error) {
+          await ledger.commit(identity, ctx, reservation.resId, { driveUnits: 0, bytes: 0 }).catch(() => undefined);
+          throw error;
+        }
         await ledger.commit(identity, ctx, reservation.resId, { driveUnits: 200, bytes: 0 });
         if (result.status === 404) {
           return Response.json({ error: 'not_found' }, { status: 404, headers });
@@ -219,6 +225,8 @@ function ledgerErrorResponse(error: LedgerFailure, headers: Headers): Response {
     case 'rate_limited':
       headers.set('Retry-After', String(detail.retryAfterSec));
       return Response.json({ error: detail.code, limit: detail.limit, retryAfterSec: detail.retryAfterSec }, { status: 429, headers });
+    case 'google_error':
+      return Response.json({ error: detail.code }, { status: 502, headers });
     case 'busy':
       return Response.json({ error: detail.code }, { status: 503, headers });
     default:

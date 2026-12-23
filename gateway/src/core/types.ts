@@ -24,7 +24,7 @@ export type LedgerError =
   | { code: 'rate_limited'; limit: LimitKey; retryAfterSec: number }
   | { code: 'conflict'; rev: number }
   | { code: 'shard_locked'; retryAfterSec: number }
-  | { code: 'reset_required' | 'not_found' | 'busy' }
+  | { code: 'reset_required' | 'not_found' | 'busy' | 'google_error' }
   | { code: 'too_large'; maxBytes: number };
 
 export class LedgerFailure extends Error {

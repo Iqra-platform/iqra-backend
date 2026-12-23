@@ -272,3 +272,23 @@ it.each(['positions.json', 'epub-positions.json'])('adopts, reads, updates and b
   }
   expect(f.counts().writeCalls).toBe(2);
 });
+
+it('releases the shard.read reservation when Drive read fails', async () => {
+  const f = await fixture({ 'library.json': { id: 'lib_1', body: '{}' } });
+  await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: f.authHeaders }));
+
+  const beforeRes = await f.handler.fetch(new Request(gateway + '/v1/me', { headers: f.authHeaders }));
+  const before = (await beforeRes.json<{ usageToday: { driveUnits: number } }>()).usageToday.driveUnits;
+
+  // Point Drive at a nonexistent file id format to trigger DriveSyncFailure before commit
+  await runInDurableObject(env.READER_LEDGER.getByName(f.rk), async (_instance, state) => {
+    state.storage.sql.exec("UPDATE shards SET drive_file_id = 'bad id!' WHERE name = 'library.json'");
+  });
+
+  const failed = await f.handler.fetch(new Request(gateway + '/v1/sync/shards/library.json', { headers: f.authHeaders }));
+  expect(failed.status).toBe(502);
+
+  const afterRes = await f.handler.fetch(new Request(gateway + '/v1/me', { headers: f.authHeaders }));
+  const after = (await afterRes.json<{ usageToday: { driveUnits: number } }>()).usageToday.driveUnits;
+  expect(after).toBe(before);
+});
