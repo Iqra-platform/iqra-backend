@@ -379,7 +379,7 @@ it('allows explicit per-plan overage while measuring the nominal threshold', asy
 });
 
 it.each([
-  { plan: 'free', devices: 5, sockets: 0, daily: 300_000_000, weekly: 1_000_000_000, restore: 2_000_000_000 },
+  { plan: 'free', devices: 5, sockets: 2, daily: 300_000_000, weekly: 1_000_000_000, restore: 2_000_000_000 },
   { plan: 'subscriber', devices: 10, sockets: 10, daily: 1_500_000_000, weekly: 6_000_000_000, restore: 5_000_000_000 },
 ])('enforces the $plan device and transfer defaults and exposes live capability', async ({ plan, devices, sockets, daily, weekly, restore: restoreBytes }) => {
   const { rk, ledger, stub, a, signIn } = await fixture();
