@@ -6,6 +6,17 @@ import { signedInternal, signedPut, type ControlEnv } from './control';
 const readerRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})(?:\/(plan|entitlement|access|limits|state|sessions\/revoke|export|usage-seed))?$/;
 
 export function readerAdmin(request: Request, path: string, env: AuthEnv & ControlEnv): Promise<Response> | undefined {
+  const devUsageRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})\/dev-usage\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(\/reset)?$/.exec(path);
+  if (devUsageRoute) {
+    const [, rk, accountId, reset] = devUsageRoute;
+    const namespace = env.READER_LEDGER;
+    const method = reset ? 'POST' : 'GET';
+    return signedInternal(request, namespace && env.CP_HMAC_KEY_v1, method, false, async (_body, _delivery, headers) => {
+      const stub = namespace!.getByName(rk);
+      const result = reset ? await stub.resetDevUsage(accountId) : await stub.devUsage(accountId);
+      return result ? Response.json(result, { headers }) : Response.json({ error: 'not_found' }, { status: 404, headers });
+    });
+  }
   const usageRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})\/usage\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(path);
   if (usageRoute) {
     const [, rk, accountId] = usageRoute;

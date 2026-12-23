@@ -9,6 +9,8 @@ import type { GoogleSignIn } from '../core/auth/google-sign-in';
 import { parseRefreshToken } from '../core/sessions/refresh-token';
 import { LedgerFailure } from '../core/types';
 import { GoogleOAuthFailure } from '../ports/services';
+import { parseDevActions, type DevActionDeltas, type DevLabRecordInput, type DevRouteKey } from '../adapters/cloudflare/ledger/dev-usage-lab';
+import type { SessionIdentity } from '../adapters/crypto/access-jwt';
 
 type SignInRequest = operations['signIn']['requestBody']['content']['application/json'];
 type RequestData = { origin: string | null; installId: string; appVersion: string };
@@ -18,6 +20,7 @@ const allowHeaders = ['authorization', 'content-type', 'iqra-install-id', 'iqra-
 const routes = new Map([
   ['/v1/auth/google', 'POST'], ['/v1/auth/refresh', 'POST'], ['/v1/auth/signout', 'POST'],
   ['/v1/auth/signout-all', 'POST'], ['/v1/me', 'GET'], ['/v1/me/activity', 'POST'], ['/v1/account', 'DELETE'],
+  ['/v1/dev/metrics', 'POST'],
 ]);
 
 export function sessionMethod(path: string) {
@@ -41,12 +44,17 @@ type Dependencies = {
   syncShards?: { ledger: SyncShardsLedger; drive: SyncShardsDrive };
   books?: { ledger: BooksLedger; drive: BooksDrive };
   calendar?: { ledger: CalendarLedger; drive: CalendarDrive };
+  devLab?: {
+    enabled: boolean;
+    recordRequest(rk: string, input: DevLabRecordInput): Promise<void>;
+    recordActions(identity: SessionIdentity, platform: 'web' | 'android' | 'unknown', deltas: DevActionDeltas): Promise<void>;
+  };
 };
 
 export class AuthHttp {
   constructor(private readonly deps: Dependencies, private readonly googleDiagnostics = false) {}
 
-  async fetch(request: Request): Promise<Response> {
+  async fetch(request: Request, waitUntil?: (promise: Promise<unknown>) => void): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const shardMethods = this.deps.syncShards ? syncShardMethods(path) : null;
@@ -95,11 +103,11 @@ export class AuthHttp {
         if (native !== 'android' || origin || !assertion || assertion.length > 8192
           || !this.deps.verifyNativeAccess || !await this.deps.verifyNativeAccess(assertion)) throw forbidden();
         if (path !== '/v1/auth/google' && path !== '/v1/auth/refresh' && path !== '/v1/auth/signout'
-          && path !== '/v1/me' && !shardMethods && !bookRouteMethods && !calendarRouteMethods && !supportMethods(path).length) throw forbidden();
+          && path !== '/v1/me' && path !== '/v1/dev/metrics' && !shardMethods && !bookRouteMethods && !calendarRouteMethods && !supportMethods(path).length) throw forbidden();
       }
 
-      if (path === '/v1/auth/google') return await this.signIn(request, data, headers);
-      if (path === '/v1/auth/refresh') return await this.refresh(request, data, headers);
+      if (path === '/v1/auth/google') return await this.signIn(request, data, headers, waitUntil);
+      if (path === '/v1/auth/refresh') return await this.refresh(request, data, headers, waitUntil);
       const match = /^Bearer ([^\s]+)$/i.exec((native ? nativeAuthorization : request.headers.get('Authorization')) ?? '');
       if (!match || match[1].length > 4096) throw revoked();
       const identity = await this.deps.jwt.verify(match[1], installId);
@@ -111,6 +119,35 @@ export class AuthHttp {
         await this.deps.ledger.recordForeground(identity.rk, identity, observed);
         return new Response(null, { status: 204, headers });
       }
+      if (path === '/v1/dev/metrics') {
+        if (!this.deps.devLab?.enabled) return new Response(null, { status: 404, headers });
+        if (origin || readRefreshCookie(request)) requireCsrf(request, origin);
+        const body = await readJson(request, 8192);
+        if (Object.keys(body).length !== 1 || !('actions' in body)) throw badRequest();
+        const deltas = parseDevActions(body.actions);
+        if (deltas === null) throw badRequest();
+        if (Object.keys(deltas).length > 0) {
+          await this.deps.devLab.recordActions(identity, native === 'android' ? 'android' : 'web', deltas);
+        }
+        return new Response(null, { status: 204, headers });
+      }
+      const platform: 'web' | 'android' = native === 'android' ? 'android' : 'web';
+      const upBytes = parseContentLength(request.headers.get('Content-Length'));
+      const track = (response: Response, route: DevRouteKey, extra?: Partial<DevLabRecordInput>) => {
+        if (!this.deps.devLab?.enabled) return response;
+        const downBytes = extra?.downBytes ?? parseContentLength(response.headers.get('Content-Length'));
+        const work = this.deps.devLab.recordRequest(identity.rk, {
+          installId,
+          platform,
+          route,
+          status: response.status,
+          upBytes,
+          downBytes,
+          ...extra,
+        }).catch(() => undefined);
+        if (waitUntil) waitUntil(work);
+        return response;
+      };
       const route = supportAction(path, method);
       if (route && this.deps.support && this.deps.ledger.authorizeSupport) {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
@@ -138,24 +175,60 @@ export class AuthHttp {
         const response = await handleSyncShards(
           request, path, identity, requestId, headers, this.deps.syncShards.ledger, this.deps.syncShards.drive,
         );
-        if (response) return response;
+        if (response) {
+          const ok = response.status >= 200 && response.status < 300;
+          if (path === '/v1/sync/state') {
+            return track(response, response.status === 304 ? 'state304' : 'state200', {
+              syncChecks: response.status === 304 || ok ? 1 : 0,
+              estSqliteReads: 2,
+              estSqliteWrites: 0,
+            });
+          }
+          if (path === '/v1/sync/live-ticket') {
+            return track(response, 'liveTicket', { estSqliteReads: 2, estSqliteWrites: 0 });
+          }
+          if (path === '/v1/sync/batch') {
+            return track(response, 'batch', {
+              driveUnits: ok ? 50 : 0,
+              syncWrites: ok ? 1 : 0,
+              estSqliteReads: 3,
+              estSqliteWrites: ok ? 2 : 0,
+            });
+          }
+          const isPut = method === 'PUT';
+          return track(response, isPut ? 'shardPut' : 'shardGet', {
+            driveUnits: ok ? (isPut ? 50 : 200) : 0,
+            syncWrites: ok && isPut ? 1 : 0,
+            estSqliteReads: isPut ? 3 : 2,
+            estSqliteWrites: ok && isPut ? 2 : 0,
+          });
+        }
       }
       if (bookRouteMethods && this.deps.books) {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
         const response = await handleBooks(
           request, path, url, identity, requestId, headers, this.deps.books.ledger, this.deps.books.drive,
         );
-        if (response) return response;
+        if (response) {
+          const ok = response.status >= 200 && response.status < 300;
+          const driveUnits = !ok ? 0 : method === 'GET' ? 200 : method === 'POST' ? 50 : 0;
+          return track(response, 'books', { driveUnits, estSqliteReads: 2, estSqliteWrites: ok ? 1 : 0 });
+        }
       }
       if (calendarRouteMethods && this.deps.calendar) {
         if (method !== 'GET' && (origin || readRefreshCookie(request))) requireCsrf(request, origin);
         const response = await handleCalendar(
           request, path, url, identity, requestId, headers, this.deps.calendar.ledger, this.deps.calendar.drive,
         );
-        if (response) return response;
+        if (response) {
+          const ok = response.status >= 200 && response.status < 300;
+          return track(response, 'calendar', { driveUnits: ok ? 1 : 0, estSqliteReads: 1, estSqliteWrites: ok ? 1 : 0 });
+        }
       }
       if (path === '/v1/me') {
-        return Response.json(await this.deps.ledger.me(identity.rk, identity), { headers });
+        return track(Response.json(await this.deps.ledger.me(identity.rk, identity), { headers }), 'other', {
+          estSqliteReads: 3, estSqliteWrites: 1,
+        });
       }
 
       if (origin || readRefreshCookie(request)) requireCsrf(request, origin);
@@ -185,7 +258,7 @@ export class AuthHttp {
     }
   }
 
-  private async signIn(request: Request, data: RequestData, headers: Headers) {
+  private async signIn(request: Request, data: RequestData, headers: Headers, waitUntil?: (promise: Promise<unknown>) => void) {
     const body = await readJson(request);
     const { code, platform, redirectUri, appVersion } = body;
     if (Object.keys(body).length !== 4 || !nonEmptyString(code) || !nonEmptyString(redirectUri)
@@ -200,10 +273,16 @@ export class AuthHttp {
     const { rk, session, profile } = await this.deps.google.execute(input, data.installId, null);
     const view = await this.deps.ledger.me(rk, { sid: session.sid, iid: data.installId, sub: profile.id });
     const pair = await this.tokens(rk, session, data.installId, platform === 'web', headers);
+    if (this.deps.devLab?.enabled) {
+      const work = this.deps.devLab.recordRequest(rk, {
+        installId: data.installId, platform, route: 'auth', status: 200, estSqliteReads: 3, estSqliteWrites: 2,
+      }).catch(() => undefined);
+      if (waitUntil) waitUntil(work);
+    }
     return Response.json({ ...pair, account: profile, plan: session.plan, limits: view.limits }, { headers });
   }
 
-  private async refresh(request: Request, data: RequestData, headers: Headers) {
+  private async refresh(request: Request, data: RequestData, headers: Headers, waitUntil?: (promise: Promise<unknown>) => void) {
     const webToken = readRefreshCookie(request);
     let token: string;
     const isWeb = webToken !== null;
@@ -221,6 +300,12 @@ export class AuthHttp {
     const session = await this.deps.ledger.refresh(parts.rk, token, {
       installId: data.installId, appVersion: data.appVersion, platform: isWeb ? 'web' : 'android',
     });
+    if (this.deps.devLab?.enabled) {
+      const work = this.deps.devLab.recordRequest(parts.rk, {
+        installId: data.installId, platform: isWeb ? 'web' : 'android', route: 'auth', status: 200, estSqliteReads: 2, estSqliteWrites: 1,
+      }).catch(() => undefined);
+      if (waitUntil) waitUntil(work);
+    }
     return Response.json(await this.tokens(parts.rk, session, data.installId, isWeb, headers), { headers });
   }
 
@@ -244,6 +329,12 @@ function validHeader(value: string | null, max: number): string {
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function parseContentLength(value: string | null): number {
+  if (!value || !/^\d{1,12}$/.test(value)) return 0;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
 async function readJson(request: Request, maxBytes = 8192): Promise<Record<string, unknown>> {

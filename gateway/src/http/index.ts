@@ -24,7 +24,7 @@ export default {
     await Promise.all(Array.from({ length: governorShards }, (_, shard) =>
       shards.getByName(String(shard)).sendDaily(shard, controller.scheduledTime)));
   },
-  async fetch(request: Request, env: AuthEnv & ControlEnv): Promise<Response> {
+  async fetch(request: Request, env: AuthEnv & ControlEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === '/v1/sync/live') {
@@ -57,7 +57,7 @@ export default {
         auth = buildAuth(env);
       }
       const handler = await auth;
-      if (handler) return handler.fetch(request);
+      if (handler) return handler.fetch(request, ctx ? promise => ctx.waitUntil(promise) : undefined);
     } catch {
       auth = undefined;
     }
