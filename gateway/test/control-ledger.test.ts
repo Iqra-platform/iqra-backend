@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { cacheControl } from '../src/adapters/cloudflare/control/cached-control';
 import { controlObjectName } from '../src/adapters/cloudflare/control/control-object';
 import type { ControlSnapshot } from '../src/core/control';
+import { canonicalJson } from '../src/core/canonical-json';
 import worker from '../src/http/index';
 
 const endpoint = 'https://gateway.example.test/internal/switches';
@@ -77,7 +78,7 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
       { switches: { 'session.maxDevices': false } },
       { limits: { free: { 'session.maxDevices': 0 } } },
       { limits: { free: { 'usage.thresholds': [101] } } },
-      { limits: { free: { 'readingSync.checkpointIntervalDays': 8 } } },
+      { limits: { free: { 'sync.lease.sec': 301 } } },
       { limits: { guest: { 'session.maxDevices': 3 } } },
     ]) {
       const request = await signed(JSON.stringify({ ...invalid, reason: 'synthetic validation' }));
@@ -86,10 +87,10 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
     expect(await control.read()).toEqual(initial);
 
     const plans = JSON.stringify({
-      limits: { free: { 'session.maxDevices': 4, 'readingSync.checkpointIntervalDays': 2 } }, reason: 'synthetic limit',
+      limits: { free: { 'session.maxDevices': 4, 'sync.lease.sec': 2 } }, reason: 'synthetic limit',
     });
     const premium = JSON.stringify({
-      limits: { subscriber: { 'session.maxDevices': 8, 'readingSync.checkpointIntervalDays': 3 } }, reason: 'synthetic limit',
+      limits: { subscriber: { 'session.maxDevices': 8, 'sync.lease.sec': 3 } }, reason: 'synthetic limit',
     });
     const replies = await Promise.all([input, plans, premium].map(async body => worker.fetch(await signed(body), config)));
     expect(replies.map(reply => reply.status)).toEqual([204, 204, 204]);
@@ -97,8 +98,8 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
     expect(await control.read()).toEqual({
       switches: { 'sync.enabled': false },
       limits: {
-        free: { 'session.maxDevices': 4, 'readingSync.checkpointIntervalDays': 2 },
-        subscriber: { 'session.maxDevices': 8, 'readingSync.checkpointIntervalDays': 3 },
+        free: { 'session.maxDevices': 4, 'sync.lease.sec': 2 },
+        subscriber: { 'session.maxDevices': 8, 'sync.lease.sec': 3 },
       },
     });
     cacheTime += 59_999;
@@ -114,15 +115,15 @@ it('verifies signed Control updates and merges typed plan settings atomically', 
   }
 });
 
-it('keeps the confirmed Admin backup settings when an older signed publish arrives late', async () => {
+it('keeps the confirmed Admin sync settings when an older signed publish arrives late', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
   try {
     const control = env.CONTROL.getByName('managed-settings-fixture');
     const namespace = { getByName: () => control };
     const config = { CONTROL: namespace, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
-    const first = { controlRevision: 1, limits: { free: { 'readingSync.checkpointIntervalDays': 3 } }, reason: 'fixture' };
+    const first = { controlRevision: 1, limits: { free: { 'sync.lease.sec': 3 } }, reason: 'fixture' };
     const next = { controlRevision: 2, limits: { free: {
-      'readingSync.checkpointIntervalDays': 2, 'readingSync.checkpointMaxBytes': 1_048_576,
+      'sync.lease.sec': 2, 'sync.shard.maxBytes': 1_048_576,
     } }, reason: 'fixture' };
     const publish = async (value: object, time = at) => worker.fetch(await signed(JSON.stringify(value), time), config);
     expect((await publish(first)).status).toBe(204);
@@ -262,4 +263,25 @@ it('publishes complete dynamic tier policies without changing existing plan limi
   } finally {
     clock.mockRestore();
   }
+});
+
+it('hides retired limits from a stored snapshot while preserving a managed publication retry', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+  try {
+    const control = env.CONTROL.getByName('retired-reading-fixture');
+    const config = { CONTROL: { getByName: () => control }, CP_HMAC_KEY_v1: base64url.encode(syntheticKey) };
+    const old = { controlRevision: 8, limits: { free: { 'readingSync.checkpointIntervalDays': 3, 'session.maxDevices': 4 } } };
+    await runInDurableObject(control, (_, state) => {
+      state.storage.kv.put('settings', { switches: {}, limits: old.limits });
+      state.storage.kv.put('managedSettings', { revision: 8, payload: canonicalJson(old) });
+    });
+    expect((await control.read()).limits.free).toEqual({ 'session.maxDevices': 4 });
+    const publish = async (value: object) => worker.fetch(await signed(JSON.stringify({ reason: 'fixture', ...value })), config);
+    expect((await publish(old)).status).toBe(204);
+    expect((await publish({ ...old, controlRevision: undefined })).status).toBe(400);
+    const next = { controlRevision: 9, limits: { free: { 'sync.lease.sec': 15 } } };
+    expect((await publish(next)).status).toBe(204);
+    expect((await control.read()).limits.free).toEqual({ 'session.maxDevices': 4, 'sync.lease.sec': 15 });
+    expect(await runInDurableObject(control, (_, state) => state.storage.kv.get('settings'))).not.toMatchObject({ limits: { free: { 'readingSync.checkpointIntervalDays': expect.anything() } } });
+  } finally { clock.mockRestore(); }
 });

@@ -54,20 +54,6 @@ export const limits = {
   'analytics.limitPainPct': integer('percent', 1, 100, 2),
   'analytics.dailyRetentionDays': integer('days', 1, 366, 90),
   'analytics.monthlyRetentionMonths': integer('months', 1, 60, 25),
-  'readingSync.pageSettleMs': integer('milliseconds', 250, 5000, 1000),
-  'readingSync.annotationUndoMs': integer('milliseconds', 250, 5000, 1000),
-  'readingSync.activePollSec': integer('seconds', 30, 3600, 300),
-  'readingSync.idlePollSec': integer('seconds', 30, 3600, 900),
-  'readingSync.checkpointHourUtc': integer('UTC hour', 0, 23, 0),
-  'readingSync.checkpointIntervalDays': integer('days', 1, 7, 1),
-  'readingSync.checkpointMaxBytes': integer('bytes', 262_144, 8_388_608, 4_194_304),
-  'readingSync.jitterMinutes': integer('minutes', 0, 120, 30),
-  'readingSync.maxBatchOps': integer('operations', 1, 200, 50),
-  'readingSync.maxBatchBytes': integer('bytes', 4096, 1_048_576, 262_144),
-  'readingSync.journalDays': integer('days', 7, 90, 30),
-  'readingSync.retryMaxSec': integer('seconds', 60, 86_400, 3600),
-  'readingSync.appendOpsPerMinute': integer('operations', 1, 1200, 120),
-  'readingSync.appendOpsPerDay': integer('operations', 1, 20_000, 1500),
 } as const;
 
 export type LimitKey = keyof typeof limits;

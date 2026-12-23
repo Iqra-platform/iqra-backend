@@ -3,7 +3,6 @@ import { sessionMethod } from './auth';
 import { buildAuth, type AuthEnv } from './auth-runtime';
 import { controlPath, updateControl, type ControlEnv } from './control';
 import { readerAdmin } from './reader-admin';
-import { manualCheckpoint, manualCheckpointPath } from './manual-checkpoint';
 import { syncShardMethods } from './sync-shards';
 import { booksMethods } from './books';
 import { calendarMethods } from './calendar';
@@ -31,15 +30,12 @@ export default {
       return Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
     }
     if (path === controlPath) return updateControl(request, env);
-    if (path === manualCheckpointPath) return manualCheckpoint(request, env);
     const admin = readerAdmin(request, path, env);
     if (admin) return admin;
-    const isReadingPoc = path === '/v1/sync/changes' || path === '/v1/sync/bootstrap';
     const isSyncShard = syncShardMethods(path) !== null;
     const isBooks = booksMethods(path) !== null;
     const isCalendar = calendarMethods(path) !== null;
-    if ((!sessionMethod(path) && !isSyncShard && !isBooks && !isCalendar && !supportMethods(path).length)
-      || (isReadingPoc && !env.READING_SYNC_POC_READER_KEY)) return new Response(null, { status: 404 });
+    if (!sessionMethod(path) && !isSyncShard && !isBooks && !isCalendar && !supportMethods(path).length) return new Response(null, { status: 404 });
     try {
       if (!auth || lastAuthEnv !== env) {
         lastAuthEnv = env;

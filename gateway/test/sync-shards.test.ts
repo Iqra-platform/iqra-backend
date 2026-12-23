@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/vitest-pool-workers/types" />
 import { env } from 'cloudflare:workers';
-import { runInDurableObject } from 'cloudflare:test';
+import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import worker from '../src/http/index';
 import { base64url, exportJWK, exportPKCS8, exportSPKI, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { buildAuth } from '../src/http/auth-runtime';
@@ -294,4 +295,23 @@ it('releases the shard.read reservation when Drive read fails', async () => {
   const afterRes = await f.handler.fetch(new Request(gateway + '/v1/me', { headers: f.authHeaders }));
   const after = (await afterRes.json<{ usageToday: { driveUnits: number } }>()).usageToday.driveUnits;
   expect(after).toBe(before);
+});
+
+it('keeps old journal and checkpoint tables dormant after restart and serves standard shards only', async () => {
+  const f = await fixture({ 'positions.json': { id: 'positions-fixture', body: '{}' } });
+  const stub = env.READER_LEDGER.getByName(f.rk);
+  await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec('CREATE TABLE change_log (id TEXT PRIMARY KEY); INSERT INTO change_log VALUES (\'synthetic\')');
+    state.storage.sql.exec('CREATE TABLE checkpoint_job (id TEXT PRIMARY KEY); INSERT INTO checkpoint_job VALUES (\'synthetic\')');
+  });
+  await evictDurableObject(stub);
+  const response = await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: f.authHeaders }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ shards: { 'positions.json': { rev: 1 } } });
+  expect(await runInDurableObject(stub, (_, state) => [
+    state.storage.sql.exec('SELECT id FROM change_log').one(), state.storage.sql.exec('SELECT id FROM checkpoint_job').one(),
+  ])).toEqual([{ id: 'synthetic' }, { id: 'synthetic' }]);
+  for (const path of ['/v1/sync/changes', '/v1/sync/bootstrap', '/internal/checkpoint']) {
+    expect((await worker.fetch(new Request(gateway + path, { headers: f.authHeaders }), { AUTH_ENABLED: 'true', READER_LEDGER: env.READER_LEDGER })).status).toBe(404);
+  }
 });

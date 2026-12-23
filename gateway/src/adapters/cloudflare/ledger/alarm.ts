@@ -4,7 +4,6 @@ import { dayMs, minuteMs, utcDay } from '../../../core/usage';
 import type { EventSink } from '../../../ports/services';
 import type { SqliteUsage } from './usage-repository';
 import type { AccountDeletion } from './deletion';
-import type { CheckpointAlarm } from './checkpoint-alarm';
 
 type ReportAccount = { rk: string; account_id: string; plan: Plan };
 type Due = { id: string; payload: string; attempts: number };
@@ -20,7 +19,6 @@ type Options = {
   waitUntil: (write: Promise<void>) => void;
   now?: () => number;
   deletion?: AccountDeletion;
-  checkpoint?: Pick<CheckpointAlarm, 'nextWake' | 'run'>;
   afterErase?: () => void;
 };
 const encoder = new TextEncoder();
@@ -64,7 +62,6 @@ export class LedgerAlarm {
         this.options.afterErase?.();
         return;
       }
-      if (!deletion?.deleteInProgress()) await this.options.checkpoint?.run();
       storage.transactionSync(() => {
         const now = this.now();
         if (this.options.sink && !deletion?.deleteInProgress()) {
@@ -140,7 +137,7 @@ export class LedgerAlarm {
   }
 
   private nextWake(): number | null {
-    if (!this.options.sink) return this.options.checkpoint?.nextWake() ?? null;
+    if (!this.options.sink) return null;
     const { usage, account } = this.options;
     const reader = account();
     const deleting = this.options.deletion?.deleteInProgress();
@@ -160,7 +157,7 @@ export class LedgerAlarm {
     }
     const grant = this.options.deletion?.revocationPending() ? undefined : this.lastGrantUse();
     const times = [
-      row.outbox, row.state, row.overrides, deletionWake, this.options.checkpoint?.nextWake() ?? null,
+      row.outbox, row.state, row.overrides, deletionWake,
       day && reader ? reportTime(day, reader.rk) : null,
       grant === undefined ? null : grant + idleMs,
       row.reported === null ? null : Date.parse(row.reported) + 41 * dayMs,

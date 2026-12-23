@@ -1,7 +1,7 @@
 import type {
-  Actual, AdminCommand, AdminResult, AppendResult, BootstrapPage, ChangePage, Checkpoint,
-  CheckpointResult, CostedOp, Ctx, Cursor, DeletionTicket, DeviceInfo, GoogleToken,
-  Lease, LedgerExportV1, MeView, ReadingOperation, RefreshResult, Reservation, Rk, ShardCommit,
+  Actual, AdminCommand, AdminResult,
+  CostedOp, Ctx, DeletionTicket, DeviceInfo, GoogleToken,
+  Lease, LedgerExportV1, MeView, RefreshResult, Reservation, Rk, ShardCommit,
   ShardCommitted, ShardRead, SignInInput, SignInResult, SyncState,
 } from '../core/types';
 
@@ -21,14 +21,9 @@ export interface LedgerClient {
   exportState(rk: Rk): Promise<LedgerExportV1>;
   deleteAccount(rk: Rk, ctx: Ctx, opts: { wipeAppData: boolean }): Promise<DeletionTicket>;
 
-  append(rk: Rk, ctx: Ctx, operations: readonly ReadingOperation[]): Promise<AppendResult>;
-  changesAfter(rk: Rk, ctx: Ctx, after: Cursor, limit?: number): Promise<ChangePage>;
-  snapshot(rk: Rk, ctx: Ctx, cursor?: Cursor, limit?: number): Promise<BootstrapPage>;
 }
 
 /** Internal alarm/maintenance commands. HTTP adapters only receive LedgerClient. */
 export interface LedgerMaintenance {
-  beginCheckpoint(rk: Rk): Promise<Checkpoint | null>;
-  completeCheckpoint(rk: Rk, checkpoint: CheckpointResult): Promise<void>;
   runOutbox(rk: Rk): Promise<void>;
 }

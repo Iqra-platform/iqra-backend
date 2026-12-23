@@ -288,7 +288,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read legacy shard revisions */
+        /** Read shard revisions */
         get: operations["getSyncState"];
         put?: never;
         post?: never;
@@ -307,7 +307,7 @@ export interface paths {
         };
         /** Read a legacy shard */
         get: operations["readShard"];
-        /** Write a non-reading shard at the expected revision */
+        /** Write a shard at the expected revision */
         put: operations["writeShard"];
         post?: never;
         delete?: never;
@@ -325,52 +325,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Write a batch of non-reading shards */
+        /** Write a batch of shards */
         post: operations["writeShards"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sync/changes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Pull missing reading revisions
-         * @description Return changes after an opaque reader-bound cursor with a fixed upper revision during pagination. Use bootstrap on 410. Persist the new cursor only after local application.
-         */
-        get: operations["pullReadingChanges"];
-        put?: never;
-        /**
-         * Append settled reading changes
-         * @description Validate the entire batch before mutation. Acknowledge only durable commits. Repeating the same operation ID and content returns the original outcome. A different payload with the same ID returns 409.
-         */
-        post: operations["appendReadingChanges"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sync/bootstrap": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Bootstrap or reset reading state
-         * @description Start a consistent reader snapshot with no cursor, or continue it with the previous page's opaque cursor. Apply pending device edits after the snapshot.
-         */
-        get: operations["bootstrapReadingChanges"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -660,192 +616,6 @@ export interface components {
             timeZone: string;
             recurrence?: string[];
         };
-        ReadingOperation: {
-            /** Format: uuid */
-            opId: string;
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            /** @constant */
-            deleted: false;
-            /** @constant */
-            kind: "position";
-            payload: components["schemas"]["ReadingPositionPayload"];
-        } | {
-            /** Format: uuid */
-            opId: string;
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            /** @constant */
-            deleted: false;
-            /** @constant */
-            kind: "annotation";
-            payload: components["schemas"]["AnnotationPayload"];
-        } | {
-            /** Format: uuid */
-            opId: string;
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            /** @constant */
-            deleted: true;
-            /** @enum {string} */
-            kind: "position" | "annotation";
-        };
-        ReadingRecord: {
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            writerId: string;
-            /** @constant */
-            deleted: false;
-            /** @constant */
-            kind: "position";
-            payload: components["schemas"]["ReadingPositionPayload"];
-        } | {
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            writerId: string;
-            /** @constant */
-            deleted: false;
-            /** @constant */
-            kind: "annotation";
-            payload: components["schemas"]["AnnotationPayload"];
-        } | {
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            writerId: string;
-            /** @constant */
-            deleted: true;
-            /** @enum {string} */
-            kind: "position" | "annotation";
-        };
-        Change: {
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            writerId: string;
-            /** @constant */
-            deleted: false;
-            rev: number;
-            /** @constant */
-            kind: "position";
-            payload: components["schemas"]["ReadingPositionPayload"];
-        } | {
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            writerId: string;
-            /** @constant */
-            deleted: false;
-            rev: number;
-            /** @constant */
-            kind: "annotation";
-            payload: components["schemas"]["AnnotationPayload"];
-        } | {
-            /** Format: uuid */
-            bookId: string;
-            recordId: string;
-            modifiedAt: number;
-            writerId: string;
-            /** @constant */
-            deleted: true;
-            rev: number;
-            /** @enum {string} */
-            kind: "position" | "annotation";
-        };
-        AppendChanges: {
-            operations: components["schemas"]["ReadingOperation"][];
-        };
-        ChangePage: {
-            changes: components["schemas"]["Change"][];
-            nextCursor: string;
-            hasMore: boolean;
-        };
-        BootstrapPage: {
-            revision: number;
-            records: components["schemas"]["ReadingRecord"][];
-            nextCursor: string;
-            hasMore: boolean;
-        };
-        EpubLocation: {
-            /** @constant */
-            version: 1;
-            path: string;
-            offset: number;
-        };
-        EpubTextAnchor: {
-            /** @constant */
-            version: 1;
-            path: string;
-            offset: number;
-            end: number;
-            quote: string;
-            prefix: string;
-            suffix: string;
-        };
-        PdfTextAnchor: {
-            page: number;
-            start: {
-                item: number;
-                offset: number;
-            };
-            end: {
-                item: number;
-                offset: number;
-            };
-            rects: {
-                x: number;
-                y: number;
-                w: number;
-                h: number;
-            }[];
-            quote: string;
-        };
-        ReadingPositionPayload: {
-            /** @constant */
-            format: "pdf";
-            page: number;
-            offset?: number;
-            zoom?: number;
-            /** @enum {unknown} */
-            view?: "page" | "reflow";
-        } | {
-            /** @constant */
-            format: "epub";
-            location: components["schemas"]["EpubLocation"];
-        };
-        AnnotationPayload: {
-            /** @enum {unknown} */
-            type: "highlight" | "note";
-            page?: number;
-            /** @enum {unknown} */
-            color?: "yellow" | "green" | "blue" | "pink";
-            text?: components["schemas"]["PdfTextAnchor"];
-            epub?: components["schemas"]["EpubLocation"] | components["schemas"]["EpubTextAnchor"];
-            body?: string;
-            embeddedPdf?: boolean;
-            embeddedRects?: {
-                x: number;
-                y: number;
-                w: number;
-                h: number;
-            }[];
-            importedQuote?: string;
-            tags: string[];
-            createdAt: number;
-        };
         PublicConfig: {
             /** @constant */
             schema: 1;
@@ -974,9 +744,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -995,9 +763,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -1016,9 +782,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -1037,9 +801,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -1058,9 +820,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -1079,9 +839,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1102,9 +860,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1125,9 +881,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1150,9 +904,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1173,9 +925,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1196,9 +946,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1219,9 +967,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1242,9 +988,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1265,9 +1009,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Active configuration revision */
                 "Iqra-Config-Version"?: string;
@@ -1285,37 +1027,12 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description reset_required */
-        Error410Sync: {
-            headers: {
-                /** @description Identifier for this request */
-                "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
-                "X-Iqra-Sync-Revision"?: number;
-                /** @description Active configuration revision */
-                "Iqra-Config-Version"?: string;
-                [name: string]: unknown;
-            };
-            content: {
-                /**
-                 * @example {
-                 *       "error": "reset_required",
-                 *       "message": "Bootstrap required"
-                 *     }
-                 */
-                "application/json": components["schemas"]["Error"];
-            };
-        };
         /** @description too_large */
         Error413Reader: {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -1334,9 +1051,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Seconds until retry */
                 "Retry-After"?: number;
@@ -1357,9 +1072,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 /** @description Seconds until retry */
                 "Retry-After"?: number;
@@ -1380,9 +1093,7 @@ export interface components {
             headers: {
                 /** @description Identifier for this request */
                 "Iqra-Request-Id"?: string;
-                /** @description Whether the account has newer reading changes */
-                "X-Iqra-Need-Sync"?: "true" | "false";
-                /** @description Latest committed reading revision */
+                /** @description Latest committed shard revision */
                 "X-Iqra-Sync-Revision"?: number;
                 [name: string]: unknown;
             };
@@ -1400,7 +1111,6 @@ export interface components {
     parameters: {
         IqraInstallId: string;
         IqraAppVersion: string;
-        XIqraAppliedCursor: string;
     };
     requestBodies: never;
     headers: never;
@@ -1616,7 +1326,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -1635,9 +1344,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -1709,7 +1416,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -1721,9 +1427,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -2360,7 +2064,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path: {
                 sid: string;
@@ -2374,9 +2077,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -2427,7 +2128,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
                 "If-None-Match"?: string;
             };
             path?: never;
@@ -2440,9 +2140,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
                     "Iqra-Config-Version"?: string;
@@ -2465,9 +2163,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
                     "Iqra-Config-Version"?: string;
@@ -2486,7 +2182,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path: {
                 name: components["schemas"]["ShardName"];
@@ -2500,9 +2195,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
                     "Iqra-Config-Version"?: string;
@@ -2529,7 +2222,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
                 "If-Match": string;
             };
             path: {
@@ -2550,9 +2242,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
                     "Iqra-Config-Version"?: string;
@@ -2581,7 +2271,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -2605,9 +2294,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Active configuration revision */
                     "Iqra-Config-Version"?: string;
@@ -2631,209 +2318,12 @@ export interface operations {
             429: components["responses"]["Error429Sync"];
         };
     };
-    pullReadingChanges: {
-        parameters: {
-            query: {
-                after: string;
-                limit?: number;
-            };
-            header: {
-                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
-                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Change page */
-            200: {
-                headers: {
-                    /** @description Identifier for this request */
-                    "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
-                    "X-Iqra-Sync-Revision"?: number;
-                    /** @description Active configuration revision */
-                    "Iqra-Config-Version"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "changes": [
-                     *         {
-                     *           "kind": "position",
-                     *           "bookId": "86c50533-bef0-4312-83ef-dac359268003",
-                     *           "recordId": "86c50533-bef0-4312-83ef-dac359268003",
-                     *           "modifiedAt": 1796994000000,
-                     *           "deleted": false,
-                     *           "payload": {
-                     *             "format": "pdf",
-                     *             "page": 41
-                     *           },
-                     *           "writerId": "install-example",
-                     *           "rev": 121
-                     *         }
-                     *       ],
-                     *       "nextCursor": "example-cursor",
-                     *       "hasMore": false
-                     *     }
-                     */
-                    "application/json": components["schemas"]["ChangePage"];
-                };
-            };
-            400: components["responses"]["Error400Sync"];
-            401: components["responses"]["Error401Sync"];
-            403: components["responses"]["Error403Sync"];
-            410: components["responses"]["Error410Sync"];
-            429: components["responses"]["Error429Sync"];
-            503: components["responses"]["Error503Sync"];
-        };
-    };
-    appendReadingChanges: {
-        parameters: {
-            query?: never;
-            header: {
-                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
-                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                /**
-                 * @example {
-                 *       "operations": [
-                 *         {
-                 *           "opId": "018fd313-0654-7562-b346-dc1d9548601f",
-                 *           "kind": "position",
-                 *           "bookId": "86c50533-bef0-4312-83ef-dac359268003",
-                 *           "recordId": "86c50533-bef0-4312-83ef-dac359268003",
-                 *           "modifiedAt": 1796994000000,
-                 *           "deleted": false,
-                 *           "payload": {
-                 *             "format": "pdf",
-                 *             "page": 41
-                 *           }
-                 *         }
-                 *       ]
-                 *     }
-                 */
-                "application/json": components["schemas"]["AppendChanges"];
-            };
-        };
-        responses: {
-            /** @description Durably accepted operations */
-            200: {
-                headers: {
-                    /** @description Identifier for this request */
-                    "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
-                    "X-Iqra-Sync-Revision"?: number;
-                    /** @description Active configuration revision */
-                    "Iqra-Config-Version"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "accepted": [
-                     *         "018fd313-0654-7562-b346-dc1d9548601f"
-                     *       ],
-                     *       "revision": 121
-                     *     }
-                     */
-                    "application/json": {
-                        accepted: string[];
-                        revision: number;
-                    };
-                };
-            };
-            400: components["responses"]["Error400Sync"];
-            401: components["responses"]["Error401Sync"];
-            403: components["responses"]["Error403Sync"];
-            409: components["responses"]["Error409Sync"];
-            413: components["responses"]["Error413Sync"];
-            429: components["responses"]["Error429Sync"];
-            503: components["responses"]["Error503Sync"];
-        };
-    };
-    bootstrapReadingChanges: {
-        parameters: {
-            query?: {
-                cursor?: string;
-                limit?: number;
-            };
-            header: {
-                "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
-                "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Pinned snapshot page */
-            200: {
-                headers: {
-                    /** @description Identifier for this request */
-                    "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
-                    "X-Iqra-Sync-Revision"?: number;
-                    /** @description Active configuration revision */
-                    "Iqra-Config-Version"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "revision": 121,
-                     *       "records": [
-                     *         {
-                     *           "kind": "position",
-                     *           "bookId": "86c50533-bef0-4312-83ef-dac359268003",
-                     *           "recordId": "86c50533-bef0-4312-83ef-dac359268003",
-                     *           "modifiedAt": 1796994000000,
-                     *           "deleted": false,
-                     *           "payload": {
-                     *             "format": "pdf",
-                     *             "page": 41
-                     *           },
-                     *           "writerId": "install-example"
-                     *         }
-                     *       ],
-                     *       "nextCursor": "example-cursor",
-                     *       "hasMore": false
-                     *     }
-                     */
-                    "application/json": components["schemas"]["BootstrapPage"];
-                };
-            };
-            400: components["responses"]["Error400Sync"];
-            401: components["responses"]["Error401Sync"];
-            403: components["responses"]["Error403Sync"];
-            410: components["responses"]["Error410Sync"];
-            429: components["responses"]["Error429Sync"];
-            503: components["responses"]["Error503Sync"];
-        };
-    };
     startUpload: {
         parameters: {
             query?: never;
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -2856,9 +2346,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -2885,7 +2373,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path: {
                 fileId: string;
@@ -2905,9 +2392,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -2933,7 +2418,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
                 Range?: string;
             };
             path: {
@@ -2948,9 +2432,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -2963,9 +2445,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     /** @description Supported ranges */
                     "Accept-Ranges"?: string;
@@ -2992,7 +2472,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path: {
                 fileId: string;
@@ -3006,9 +2485,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3027,7 +2504,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -3039,9 +2515,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3063,7 +2537,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -3075,9 +2548,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3102,7 +2573,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -3114,9 +2584,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3136,7 +2604,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path?: never;
             cookie?: never;
@@ -3152,9 +2619,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3176,7 +2641,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path: {
                 id: string;
@@ -3194,9 +2658,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3218,7 +2680,6 @@ export interface operations {
             header: {
                 "Iqra-Install-Id": components["parameters"]["IqraInstallId"];
                 "Iqra-App-Version": components["parameters"]["IqraAppVersion"];
-                "X-Iqra-Applied-Cursor"?: components["parameters"]["XIqraAppliedCursor"];
             };
             path: {
                 id: string;
@@ -3232,9 +2693,7 @@ export interface operations {
                 headers: {
                     /** @description Identifier for this request */
                     "Iqra-Request-Id"?: string;
-                    /** @description Whether the account has newer reading changes */
-                    "X-Iqra-Need-Sync"?: "true" | "false";
-                    /** @description Latest committed reading revision */
+                    /** @description Latest committed shard revision */
                     "X-Iqra-Sync-Revision"?: number;
                     [name: string]: unknown;
                 };
@@ -3306,13 +2765,13 @@ export interface operations {
                      *       "version": "2026-12-11.1",
                      *       "values": {
                      *         "sync.enabled": true,
-                     *         "readingSync.pageSettleMs": 1000
+                     *         "sync.focusStaleSec": 15
                      *       },
                      *       "rules": [
                      *         {
                      *           "platform": "android",
                      *           "values": {
-                     *             "readingSync.activePollSec": 300
+                     *             "sync.poll.visibleSec": 300
                      *           }
                      *         }
                      *       ]

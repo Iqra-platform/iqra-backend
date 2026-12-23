@@ -55,8 +55,21 @@ final class ControlPatch {
         return new Change(reason.strip(), switches, limits);
     }
 
-    ObjectNode apply(ObjectNode current, Change change) {
+    ObjectNode withoutRetiredReadingLimits(ObjectNode current) {
         ObjectNode next = current.deepCopy();
+        if (next.get("limits") instanceof ObjectNode plans) {
+            plans.properties().forEach(plan -> {
+                if (plan.getValue() instanceof ObjectNode values) {
+                    values.properties().stream().map(java.util.Map.Entry::getKey)
+                            .filter(key -> key.startsWith("readingSync.")).toList().forEach(values::remove);
+                }
+            });
+        }
+        return next;
+    }
+
+    ObjectNode apply(ObjectNode current, Change change) {
+        ObjectNode next = withoutRetiredReadingLimits(current);
         ((ObjectNode) next.get("switches")).setAll(change.switches());
         var plans = (ObjectNode) next.get("limits");
         for (String plan : PLANS) {
