@@ -38,7 +38,8 @@ describe('SqliteDevUsageLab', () => {
       grant: { refreshEnc: base64url.encode('synthetic'), keyVersion: 1, scopes: 'drive.file', status: 'ok' },
     });
     const ctx = { sid: signedIn.sid, installId: 'web-device-1', requestId: crypto.randomUUID(), limitsVersion: 1, now: Date.now() };
-    await ledger.countSyncCheck(rk, ctx);
+    const held = await ledger.reserve(rk, ctx, { kind: 'shard.read', estimate: { driveUnits: 200, bytes: 0 } });
+    await ledger.commit(rk, ctx, held.resId, { driveUnits: 200, bytes: 0 });
 
     const snapshot = await runInDurableObject(stub, (_instance, state) => {
       const lab = new SqliteDevUsageLab(state.storage.sql);
