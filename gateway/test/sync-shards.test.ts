@@ -322,10 +322,19 @@ it('tracks distinct active peers, exposes presence on conditional responses, and
   const first = await f.handler.fetch(new Request(gateway + '/v1/sync/state', { headers: f.authHeaders }));
   expect(first.headers.get('X-Iqra-Active-Peers')).toBe('0');
   expect(first.headers.get('Access-Control-Expose-Headers')).toContain('X-Iqra-Active-Peers');
-  const free = await f.handler.fetch(new Request(gateway + '/v1/sync/live-ticket', { method: 'POST', headers: f.authHeaders }));
-  expect(free.status).toBe(403);
-  expect(await free.json()).toEqual({ error: 'plan_upgrade_required' });
+  const freeAllowed = await f.handler.fetch(new Request(gateway + '/v1/sync/live-ticket', { method: 'POST', headers: f.authHeaders }));
+  expect(freeAllowed.status).toBe(200);
   await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec(
+      "INSERT INTO overrides (key, value, reason, set_by, set_at, expires_at) VALUES ('sync.live.maxSocketsPerReader', '0', 'test', 'admin', ?, NULL)",
+      Date.now(),
+    );
+  });
+  const denied = await f.handler.fetch(new Request(gateway + '/v1/sync/live-ticket', { method: 'POST', headers: f.authHeaders }));
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toEqual({ error: 'plan_upgrade_required' });
+  await runInDurableObject(stub, (_, state) => {
+    state.storage.sql.exec("DELETE FROM overrides WHERE key = 'sync.live.maxSocketsPerReader'");
     state.storage.sql.exec("UPDATE account SET plan='subscriber', plan_until=?", Date.now() + 86_400_000);
   });
   const secondHeaders = { ...f.authHeaders, 'Iqra-Install-Id': 'device-second' };
