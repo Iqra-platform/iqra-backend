@@ -30,6 +30,7 @@ async function fixture(initialShards: Record<string, { id: string; body: string 
   const key = base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
   const subject = crypto.randomUUID() + '-reader';
   const store = new Map(Object.entries(initialShards).map(([name, val]) => [name, { ...val }]));
+  let failNextRead = false;
   let failNextWrite = false;
   let listCalls = 0;
   let readCalls = 0;
@@ -64,6 +65,10 @@ async function fixture(initialShards: Record<string, { id: string; body: string 
     },
     async readShard(_token, fileId): Promise<ReadShardResult> {
       readCalls++;
+      if (failNextRead) {
+        failNextRead = false;
+        throw new DriveSyncFailure(500, 'Synthetic Drive read failure');
+      }
       for (const item of store.values()) {
         if (item.id === fileId) return { status: 200, body: item.body };
       }
@@ -118,6 +123,7 @@ async function fixture(initialShards: Record<string, { id: string; body: string 
     rk,
     authHeaders,
     store,
+    setFailNextRead: (v: boolean) => { failNextRead = v; },
     setFailNextWrite: (v: boolean) => { failNextWrite = v; },
     counts: () => ({ listCalls, readCalls, writeCalls }),
   };
@@ -280,10 +286,7 @@ it('releases the shard.read reservation when Drive read fails', async () => {
   const beforeRes = await f.handler.fetch(new Request(gateway + '/v1/me', { headers: f.authHeaders }));
   const before = (await beforeRes.json<{ usageToday: { driveUnits: number } }>()).usageToday.driveUnits;
 
-  // Point Drive at a nonexistent file id format to trigger DriveSyncFailure before commit
-  await runInDurableObject(env.READER_LEDGER.getByName(f.rk), async (_instance, state) => {
-    state.storage.sql.exec("UPDATE shards SET drive_file_id = 'bad id!' WHERE name = 'library.json'");
-  });
+  f.setFailNextRead(true);
 
   const failed = await f.handler.fetch(new Request(gateway + '/v1/sync/shards/library.json', { headers: f.authHeaders }));
   expect(failed.status).toBe(502);
