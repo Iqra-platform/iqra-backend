@@ -231,10 +231,12 @@ export class AuthHttp {
         );
         if (response) {
           const ok = response.status >= 200 && response.status < 300;
-          const driveUnits = !ok ? 0 : method === 'GET' ? 200 : method === 'POST' ? 50 : method === 'DELETE' ? 5 : 0;
+          const isStartUpload = method === 'POST' && path === '/v1/books/uploads';
+          const isCompleteUpload = method === 'POST' && path.endsWith('/complete');
+          const driveUnits = !ok ? 0 : method === 'GET' ? 200 : isStartUpload ? 50 : isCompleteUpload ? 5 : method === 'DELETE' ? 5 : 0;
           const driveOps = !ok ? undefined
             : method === 'GET' ? { bookDownload: 1 }
-            : method === 'POST' ? { bookUpload: 1 }
+            : isStartUpload ? { bookUpload: 1 }
             : method === 'DELETE' ? { bookDelete: 1 }
             : undefined;
           return track(response, 'books', {
