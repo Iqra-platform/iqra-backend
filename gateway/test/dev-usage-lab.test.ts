@@ -71,19 +71,36 @@ describe('SqliteDevUsageLab', () => {
         route: 'wsBroadcast',
         estSqliteReads: 1,
       }, 2500);
+      lab.recordRequest({
+        installId: 'android-device-2',
+        platform: 'android',
+        route: 'books',
+        status: 502,
+        driveUnits: 200,
+        driveRequests: 1,
+        driveOps: { bookDownload: 1 },
+        upBytes: 120,
+        downBytes: 40,
+        estSqliteReads: 2,
+      }, 2700);
       lab.recordActions('android-device-2', 'android', { highlights: 3, positions: 4 }, 3000);
       return lab.read(signedIn.accountId, 4000);
     });
 
-    expect(snapshot.totals.gatewayRequests).toBe(2);
+    expect(snapshot.totals.gatewayRequests).toBe(3);
     expect(snapshot.totals.state304).toBe(1);
     expect(snapshot.totals.shardPut).toBe(1);
     expect(snapshot.totals.wsBroadcast).toBe(1);
-    expect(snapshot.totals.driveUnits).toBe(50);
-    expect(snapshot.totals.driveRequests).toBe(1);
+    expect(snapshot.totals.driveUnits).toBe(250);
+    expect(snapshot.totals.driveRequests).toBe(2);
+    expect(snapshot.totals.wastedDriveUnits).toBe(200);
+    expect(snapshot.totals.wastedBytes).toBe(160);
+    expect(snapshot.totals.errors5xx).toBe(1);
+    expect(snapshot.errorsByRoute['books']).toBe(1);
+    expect(snapshot.errorsByStatus['502']).toBe(1);
     expect(snapshot.driveOps.shardWrite).toBe(1);
-    expect(snapshot.totals.upBytes).toBe(512);
-    expect(snapshot.totals.estSqliteReads).toBe(6);
+    expect(snapshot.totals.upBytes).toBe(632);
+    expect(snapshot.totals.estSqliteReads).toBe(8);
     expect(snapshot.totals.estSqliteWrites).toBe(2);
     expect(snapshot.readerActions.highlights).toBe(3);
     expect(snapshot.readerActions.positions).toBe(4);

@@ -109,6 +109,8 @@ export type DevLabSnapshot = {
     errors5xx: number;
     driveUnits: number;
     driveRequests: number;
+    wastedDriveUnits: number;
+    wastedBytes: number;
     syncWrites: number;
     syncChecks: number;
     downBytes: number;
@@ -117,6 +119,8 @@ export type DevLabSnapshot = {
     estSqliteWrites: number;
   };
   driveOps: Record<DevDriveOpKey, number>;
+  errorsByRoute: Record<string, number>;
+  errorsByStatus: Record<string, number>;
   devices: DevLabDeviceView[];
   readerActions: Record<DevActionKey, number>;
 };
@@ -219,6 +223,14 @@ export class SqliteDevUsageLab {
         this.bump('total', 'errors4xx', 1);
         this.bump(devBucket, 'errors4xx', 1);
       }
+      if (input.status >= 400) {
+        this.bump('errRoute', input.route, 1);
+        this.bump('status', String(input.status), 1);
+        const wastedBytes = (input.upBytes ?? 0) + (input.downBytes ?? 0);
+        if (wastedBytes > 0) this.bump('total', 'wastedBytes', wastedBytes);
+        const wastedUnits = input.driveUnits ?? 0;
+        if (wastedUnits > 0) this.bump('total', 'wastedDriveUnits', wastedUnits);
+      }
     }
 
     for (const [key, val] of [
@@ -305,6 +317,9 @@ export class SqliteDevUsageLab {
       DEV_DRIVE_OP_KEYS.map(key => [key, get('drive', key)]),
     ) as Record<DevDriveOpKey, number>;
 
+    const errorsByRoute = Object.fromEntries(maps.get('errRoute')?.entries() ?? []);
+    const errorsByStatus = Object.fromEntries(maps.get('status')?.entries() ?? []);
+
     return {
       enabled: true,
       accountId,
@@ -329,6 +344,8 @@ export class SqliteDevUsageLab {
         errors5xx: get('total', 'errors5xx'),
         driveUnits: get('total', 'driveUnits'),
         driveRequests: get('total', 'driveRequests'),
+        wastedDriveUnits: get('total', 'wastedDriveUnits'),
+        wastedBytes: get('total', 'wastedBytes'),
         syncWrites: get('total', 'syncWrites'),
         syncChecks: get('total', 'syncChecks'),
         downBytes: get('total', 'downBytes'),
@@ -337,6 +354,8 @@ export class SqliteDevUsageLab {
         estSqliteWrites: get('total', 'estSqliteWrites'),
       },
       driveOps,
+      errorsByRoute,
+      errorsByStatus,
       devices,
       readerActions,
     };
