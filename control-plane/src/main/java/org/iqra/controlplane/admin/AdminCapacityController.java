@@ -18,6 +18,8 @@ import java.time.ZoneOffset;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.CacheControl;
@@ -31,6 +33,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @Profile("service")
 class AdminCapacityController {
+    private static final Logger log = LoggerFactory.getLogger(AdminCapacityController.class);
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
@@ -172,7 +175,10 @@ class AdminCapacityController {
                     .header("Accept", "application/json")
                     .GET().build();
             var res = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() != 200) return null;
+            if (res.statusCode() != 200) {
+                log.warn("capacity.neon.http status={} body={}", res.statusCode(), snippet(res.body()));
+                return null;
+            }
             JsonNode proj = json.readTree(res.body()).path("project");
             long computeSec = proj.path("compute_time_seconds").asLong(0);
             double cuHours = computeSec / 3600.0;
@@ -192,21 +198,29 @@ class AdminCapacityController {
                     String.format(Locale.ROOT, "%.0f MB", storageMb), "512 MB", "actual", "Neon API", "Neon API"));
             return node;
         } catch (Exception e) {
+            log.warn("capacity.neon.error type={} msg={}", e.getClass().getSimpleName(), snippet(e.getMessage()));
             return null;
         }
     }
 
     private ObjectNode fetchCloudflareWorkers(String token, String accountId, Instant now) {
+        Instant monthStart = now.atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant maxStart = now.minus(Duration.ofDays(30));
+        Instant dtSince = monthStart.isBefore(maxStart) ? maxStart : monthStart;
         String query = """
-                query($account: String!, $since: Date!) {
+                query($account: String!, $dtSince: Time!, $dtUntil: Time!) {
                   viewer { accounts(filter: { accountTag: $account }) {
-                    workersInvocationsAdaptive(limit: 100, filter: { date_geq: $since }) {
+                    workersInvocationsAdaptive(limit: 100, filter: { datetime_geq: $dtSince, datetime_leq: $dtUntil }) {
                       sum { requests }
                     }
                   }}
                 }
                 """;
-        JsonNode groups = queryCloudflare(token, accountId, now, query, "workersInvocationsAdaptive");
+        ObjectNode variables = json.createObjectNode()
+                .put("account", accountId)
+                .put("dtSince", dtSince.toString())
+                .put("dtUntil", now.toString());
+        JsonNode groups = queryCloudflare(token, query, variables, "workersInvocationsAdaptive");
         if (groups == null) return null;
         long totalReq = 0;
         for (JsonNode g : groups) totalReq += g.path("sum").path("requests").asLong(0);
@@ -220,6 +234,7 @@ class AdminCapacityController {
     }
 
     private ObjectNode fetchCloudflareDurableObjects(String token, String accountId, Instant now) {
+        LocalDate start = now.atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1);
         String query = """
                 query($account: String!, $since: Date!) {
                   viewer { accounts(filter: { accountTag: $account }) {
@@ -229,7 +244,8 @@ class AdminCapacityController {
                   }}
                 }
                 """;
-        JsonNode groups = queryCloudflare(token, accountId, now, query, "durableObjectsInvocationsAdaptiveGroups");
+        ObjectNode variables = json.createObjectNode().put("account", accountId).put("since", start.toString());
+        JsonNode groups = queryCloudflare(token, query, variables, "durableObjectsInvocationsAdaptiveGroups");
         if (groups == null) return null;
         long totalReq = 0;
         for (JsonNode g : groups) totalReq += g.path("sum").path("requests").asLong(0);
@@ -243,6 +259,7 @@ class AdminCapacityController {
     }
 
     private ObjectNode fetchCloudflareQueues(String token, String accountId, Instant now) {
+        LocalDate start = now.atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1);
         String query = """
                 query($account: String!, $since: Date!) {
                   viewer { accounts(filter: { accountTag: $account }) {
@@ -252,7 +269,8 @@ class AdminCapacityController {
                   }}
                 }
                 """;
-        JsonNode groups = queryCloudflare(token, accountId, now, query, "queuesMessageOperationsAdaptiveGroups");
+        ObjectNode variables = json.createObjectNode().put("account", accountId).put("since", start.toString());
+        JsonNode groups = queryCloudflare(token, query, variables, "queuesMessageOperationsAdaptiveGroups");
         if (groups == null) return null;
         long totalOps = 0;
         for (JsonNode g : groups) totalOps += g.path("sum").path("count").asLong(0);
@@ -265,23 +283,33 @@ class AdminCapacityController {
         return node;
     }
 
-    private JsonNode queryCloudflare(String token, String accountId, Instant now, String query, String dataset) {
+    private JsonNode queryCloudflare(String token, String query, ObjectNode variables, String dataset) {
         try {
-            LocalDate start = now.atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1);
             ObjectNode payload = json.createObjectNode().put("query", query);
-            payload.putObject("variables").put("account", accountId).put("since", start.toString());
+            payload.set("variables", variables);
             var req = HttpRequest.newBuilder(URI.create("https://api.cloudflare.com/client/v4/graphql"))
                     .timeout(Duration.ofSeconds(6))
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
             var res = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() != 200) return null;
+            if (res.statusCode() != 200) {
+                log.warn("capacity.cf.http dataset={} status={} body={}", dataset, res.statusCode(), snippet(res.body()));
+                return null;
+            }
             JsonNode root = json.readTree(res.body());
-            if (root.has("errors") && root.path("errors").isArray() && !root.path("errors").isEmpty()) return null;
+            if (root.has("errors") && root.path("errors").isArray() && !root.path("errors").isEmpty()) {
+                log.warn("capacity.cf.graphql_errors dataset={} errors={}", dataset, snippet(root.path("errors").toString()));
+                return null;
+            }
             JsonNode groups = root.path("data").path("viewer").path("accounts").path(0).path(dataset);
-            return groups.isArray() ? groups : null;
+            if (!groups.isArray()) {
+                log.warn("capacity.cf.unexpected_shape dataset={}", dataset);
+                return null;
+            }
+            return groups;
         } catch (Exception e) {
+            log.warn("capacity.cf.error dataset={} type={} msg={}", dataset, e.getClass().getSimpleName(), snippet(e.getMessage()));
             return null;
         }
     }
@@ -293,10 +321,14 @@ class AdminCapacityController {
                     .header("Metadata-Flavor", "Google")
                     .GET().build();
             var res = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() != 200) return null;
+            if (res.statusCode() != 200) {
+                log.warn("capacity.gcp_token.http status={}", res.statusCode());
+                return null;
+            }
             String token = json.readTree(res.body()).path("access_token").asText("");
             return token.isBlank() ? null : token;
         } catch (Exception e) {
+            log.warn("capacity.gcp_token.error type={} msg={}", e.getClass().getSimpleName(), snippet(e.getMessage()));
             return null;
         }
     }
@@ -345,7 +377,10 @@ class AdminCapacityController {
                     .header("Accept", "application/json")
                     .GET().build();
             var res = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() != 200) return null;
+            if (res.statusCode() != 200) {
+                log.warn("capacity.monitoring.http project={} status={} body={}", projectId, res.statusCode(), snippet(res.body()));
+                return null;
+            }
             JsonNode series = json.readTree(res.body()).path("timeSeries");
             if (!series.isArray()) return 0L;
             long sum = 0L;
@@ -358,8 +393,15 @@ class AdminCapacityController {
             }
             return sum;
         } catch (Exception e) {
+            log.warn("capacity.monitoring.error project={} type={} msg={}", projectId, e.getClass().getSimpleName(), snippet(e.getMessage()));
             return null;
         }
+    }
+
+    private static String snippet(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String flat = raw.replace('\n', ' ').replace('\r', ' ').trim();
+        return flat.length() > 200 ? flat.substring(0, 200) : flat;
     }
 
     private final class NearestTracker {
