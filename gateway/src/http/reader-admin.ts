@@ -17,6 +17,15 @@ export function readerAdmin(request: Request, path: string, env: AuthEnv & Contr
       return result ? Response.json(result, { headers }) : Response.json({ error: 'not_found' }, { status: 404, headers });
     });
   }
+  const errorsRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})\/errors\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(path);
+  if (errorsRoute) {
+    const [, rk, accountId] = errorsRoute;
+    const namespace = env.READER_LEDGER;
+    return signedInternal(request, namespace && env.CP_HMAC_KEY_v1, 'GET', false, async (_body, _delivery, headers) => {
+      const result = await namespace!.getByName(rk).recentErrors(accountId);
+      return result ? Response.json(result, { headers }) : Response.json({ error: 'not_found' }, { status: 404, headers });
+    });
+  }
   const usageRoute = /^\/internal\/readers\/([A-Za-z0-9_-]{22})\/usage\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(path);
   if (usageRoute) {
     const [, rk, accountId] = usageRoute;

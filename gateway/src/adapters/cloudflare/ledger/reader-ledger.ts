@@ -34,6 +34,7 @@ import {
   type DevLabRecordInput,
   type DevLabSnapshot,
 } from './dev-usage-lab';
+import { SqliteReaderErrors, type ReaderErrorEntry } from './error-log';
 
 const dayMs = 86_400_000;
 const retryWindowMs = 10_000;
@@ -70,6 +71,7 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   private readonly settings = cachedControl(this.env.CONTROL);
   private readonly usage = new SqliteUsage(this.sql);
   private readonly devLab = new SqliteDevUsageLab(this.sql);
+  private readonly errorLog = new SqliteReaderErrors(this.sql);
   private readonly shards = new SqliteShards(this.ctx.storage);
   private readonly shardLeases = new Map<string, { leaseId: string; resId: string; currentRev: number; expiresAt: number }>();
   private readonly protection = new SqliteProtection(this.sql, now => this.eventId(now));
@@ -295,10 +297,21 @@ export class ReaderLedger extends DurableObject<ReaderLedgerEnv> {
   }
 
   private safeRecordDev(input: DevLabRecordInput, now = Date.now()): void {
+    if (input.status !== undefined && input.status >= 400) {
+      try {
+        this.errorLog.record(input.route, input.status, input.status === 429 ? 'rate_limited' : input.status >= 500 ? 'server_error' : 'request_rejected', now);
+      } catch { /* Error telemetry must never break reader operations. */ }
+    }
     if (!this.devMetricsEnabled()) return;
     try {
       this.devLab.recordRequest(input, now);
     } catch { /* Dev telemetry must never break reader operations. */ }
+  }
+
+  recentErrors(accountId: string): { items: ReaderErrorEntry[] } | null {
+    const account = this.account();
+    if (!account || account.account_id !== accountId || account.state === 'deleting') return null;
+    return { items: this.errorLog.list(Date.now()) };
   }
 
   recordDevRequest(input: DevLabRecordInput): void {

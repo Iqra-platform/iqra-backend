@@ -68,6 +68,29 @@ class AdminCustomerDetailController {
                 """, (row,index) -> new Match(row.getObject(1, UUID.class),row.getString(2)), email.trim()));
     }
 
+    @GetMapping("/admin/customers/{id}/errors")
+    ResponseEntity<JsonNode> errors(HttpServletRequest request, @PathVariable UUID id) {
+        requireStaff(request);
+        String rk = db.query("""
+                SELECT rk FROM iqra.accounts WHERE id=? AND identity_observed AND deleted_at IS NULL AND state<>'deleting'
+                """, (row, index) -> row.getString(1), id).stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (!rk.matches("[A-Za-z0-9_-]{22}")) throw unavailable();
+        GatewayClient client = gateway.getIfAvailable();
+        if (client == null) throw unavailable();
+        try {
+            var response = client.send("GET", "/internal/readers/" + rk + "/errors/" + id, new byte[0]);
+            if (response.statusCode() == 404) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+            if (response.statusCode() != 200 || response.body().length > 32_768) throw unavailable();
+            return privateResponse(json.readTree(response.body()));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        } catch (java.io.IOException failed) {
+            throw unavailable();
+        }
+    }
+
     @GetMapping("/admin/customers/{id}/usage")
     ResponseEntity<JsonNode> usage(HttpServletRequest request, @PathVariable UUID id) {
         requireStaff(request);
