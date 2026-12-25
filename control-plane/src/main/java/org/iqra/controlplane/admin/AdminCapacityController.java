@@ -79,7 +79,11 @@ class AdminCapacityController {
                 """, (row, index) -> row.getString(1));
         if (rows.isEmpty()) return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
         try {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(json.readTree(rows.getFirst()));
+            JsonNode payload = json.readTree(rows.getFirst());
+            if (payload.path("schemaVersion").asInt(0) < 2) {
+                return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+            }
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(payload);
         } catch (java.io.IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR);
         }
@@ -98,6 +102,7 @@ class AdminCapacityController {
 
         boolean cfPaid = "paid".equals(cfPlan);
         ObjectNode snapshot = json.createObjectNode();
+        snapshot.put("schemaVersion", 2);
         snapshot.put("generatedAt", now.toString());
         ArrayNode providers = snapshot.putArray("providers");
         ArrayNode costs = snapshot.putArray("costs");
