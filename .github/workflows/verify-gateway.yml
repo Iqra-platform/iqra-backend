@@ -1,0 +1,39 @@
+name: Verify gateway
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'gateway/**'
+      - 'packages/**'
+      - 'test/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'eslint.config.mjs'
+      - '.github/workflows/verify-gateway.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run lint -w @iqra/contracts
+      - run: npm run check:generated -w @iqra/contracts
+      - run: npm run typecheck -w @iqra/contracts
+      - run: npm test -w @iqra/contracts
