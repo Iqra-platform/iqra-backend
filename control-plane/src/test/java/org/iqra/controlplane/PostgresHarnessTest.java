@@ -53,7 +53,7 @@ class PostgresHarnessTest {
         try (var connection = connect(OWNER)) {
             int before = integer(connection, "SELECT count(*) FROM iqra_migrations.databasechangelog");
             assertTrue(before >= 5);
-            assertEquals(41, integer(connection, """
+            assertEquals(43, integer(connection, """
                     SELECT count(*) FROM pg_tables
                     WHERE schemaname = 'iqra'
                         AND tablename !~ '^reader_usage_daily_[0-9]{4}_[0-9]{2}$'
@@ -157,6 +157,7 @@ class PostgresHarnessTest {
             fails("42501", () -> execute(writer, "SELECT * FROM iqra_migrations.databasechangelog"));
             fails("42501", () -> execute(writer, "SELECT iqra.ensure_reader_usage_daily_partition(CURRENT_DATE)"));
             fails("42501", () -> execute(writer, "INSERT INTO iqra.admin_users (email, role) VALUES ('admin@example.test', 'owner')"));
+            fails("23514", () -> execute(writer, "SELECT iqra.admin_invite_staff('admin@example.test', 'owner')"));
             assertEquals(1, integer(migrator, "SELECT count(*) FROM iqra.audit_log"));
         }
     }

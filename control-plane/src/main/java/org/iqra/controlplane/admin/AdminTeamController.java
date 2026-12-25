@@ -35,7 +35,7 @@ class AdminTeamController {
         String email = (String) request.getAttribute("iqra.admin.email");
         String role = (String) request.getAttribute("iqra.admin.role");
         if (email == null || role == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        db.update("UPDATE iqra.admin_users SET last_active_at = CURRENT_TIMESTAMP WHERE email = ?", email);
+        db.query("SELECT iqra.admin_touch_last_active(?)", rs -> null, email);
         return noStore(new Caller(email, role));
     }
 
@@ -58,11 +58,8 @@ class AdminTeamController {
         String actor = owner(request);
         String email = normalizeEmail(body.email());
         String role = requireAssignableRole(body.role());
-        int inserted = db.update("""
-                INSERT INTO iqra.admin_users(email, role) VALUES (?, ?)
-                ON CONFLICT (email) DO NOTHING
-                """, email, role);
-        if (inserted == 0) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        Boolean inserted = db.queryForObject("SELECT iqra.admin_invite_staff(?, ?)", Boolean.class, email, role);
+        if (!Boolean.TRUE.equals(inserted)) throw new ResponseStatusException(HttpStatus.CONFLICT);
         audit(actor, "admin.team.invite", email, "Invited as " + role);
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
                 .body(new Member(email, role, null));
@@ -77,7 +74,7 @@ class AdminTeamController {
         var existing = db.queryForList("SELECT role FROM iqra.admin_users WHERE email = ?", String.class, target);
         if (existing.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         if ("owner".equals(existing.getFirst())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        db.update("UPDATE iqra.admin_users SET role = ? WHERE email = ?", nextRole, target);
+        db.queryForObject("SELECT iqra.admin_set_staff_role(?, ?)", String.class, target, nextRole);
         audit(actor, "admin.team.role", target, existing.getFirst() + " -> " + nextRole);
         return noStore(new Member(target, nextRole, null));
     }
@@ -90,7 +87,7 @@ class AdminTeamController {
         var existing = db.queryForList("SELECT role FROM iqra.admin_users WHERE email = ?", String.class, target);
         if (existing.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         if ("owner".equals(existing.getFirst())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
-        db.update("DELETE FROM iqra.admin_users WHERE email = ?", target);
+        db.queryForObject("SELECT iqra.admin_remove_staff(?)", String.class, target);
         audit(actor, "admin.team.remove", target, "Removed " + existing.getFirst() + " member");
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
