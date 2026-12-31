@@ -11,6 +11,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +28,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -28,8 +37,18 @@ import org.springframework.web.server.ResponseStatusException;
 class AdminGa4Controller {
     private static final Logger log = LoggerFactory.getLogger(AdminGa4Controller.class);
     private static final Duration CACHE_TTL = Duration.ofMinutes(15);
+    private static final Duration MIN_REFRESH_INTERVAL = Duration.ofSeconds(60);
 
-    private record CachedReport(Instant expiresAt, JsonNode payload) {}
+    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(6, r -> {
+        Thread t = new Thread(r, "iqra-ga4-io");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private record CachedReport(Instant fetchedAt, Instant expiresAt, JsonNode payload) {}
+    record ReportOutcome(JsonNode data, boolean invalidDimension) {}
+    record ReasonCount(String reason, long count) {}
+    record OperationHealth(String operation, long attempts, long failures, Double successRatePct, List<ReasonCount> topReasons) {}
 
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
@@ -42,7 +61,9 @@ class AdminGa4Controller {
     }
 
     @GetMapping("/admin/analytics/ga4")
-    ResponseEntity<JsonNode> report(HttpServletRequest request) {
+    ResponseEntity<JsonNode> report(
+            HttpServletRequest request,
+            @RequestParam(name = "refresh", defaultValue = "false") boolean forceRefresh) {
         Object role = request.getAttribute("iqra.admin.role");
         if (!"owner".equals(role) && !"viewer".equals(role)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -52,8 +73,12 @@ class AdminGa4Controller {
         }
         Instant now = Instant.now();
         CachedReport existing = cache.get();
-        if (existing != null && existing.expiresAt().isAfter(now)) {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(existing.payload());
+        if (existing != null) {
+            boolean fresh = existing.expiresAt().isAfter(now);
+            boolean withinCooldown = existing.fetchedAt().plus(MIN_REFRESH_INTERVAL).isAfter(now);
+            if ((fresh && !forceRefresh) || (forceRefresh && withinCooldown)) {
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(existing.payload());
+            }
         }
 
         String token = fetchScopedAccessToken();
@@ -62,35 +87,102 @@ class AdminGa4Controller {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
         }
 
-        JsonNode summary28 = runReport(token, """
+        // Standard GA4 reports (parallel)
+        var summary28F = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"},{"name":"newUsers"},{"name":"sessions"},
                             {"name":"engagedSessions"},{"name":"engagementRate"},
                             {"name":"averageSessionDuration"},{"name":"screenPageViews"}]}
-                """);
-        JsonNode active7 = runReport(token, """
+                """), IO_POOL);
+        var active7F = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"7daysAgo","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"}]}
-                """);
-        JsonNode active1 = runReport(token, """
+                """), IO_POOL);
+        var active1F = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"yesterday","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"}]}
-                """);
-        JsonNode events = runReport(token, """
+                """), IO_POOL);
+        var eventsF = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
                  "dimensions":[{"name":"eventName"}],
                  "metrics":[{"name":"eventCount"}],
-                 "limit":8,
+                 "limit":12,
                  "orderBys":[{"metric":{"metricName":"eventCount"},"desc":true}]}
-                """);
-        JsonNode countries = runReport(token, """
+                """), IO_POOL);
+        var countriesF = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
                  "dimensions":[{"name":"country"}],
                  "metrics":[{"name":"activeUsers"}],
                  "limit":8,
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
-                """);
+                """), IO_POOL);
+        var newVsRetF = CompletableFuture.supplyAsync(() -> runReport(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"newVsReturning"}],
+                 "metrics":[{"name":"activeUsers"}]}
+                """), IO_POOL);
+        var dailyTrendF = CompletableFuture.supplyAsync(() -> runReport(token, """
+                {"dateRanges":[{"startDate":"14daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"date"}],
+                 "metrics":[{"name":"activeUsers"},{"name":"sessions"}],
+                 "orderBys":[{"dimension":{"dimensionName":"date"},"desc":false}]}
+                """), IO_POOL);
+        var osF = CompletableFuture.supplyAsync(() -> runReport(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"operatingSystem"}],
+                 "metrics":[{"name":"activeUsers"}],
+                 "limit":8,
+                 "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
+                """), IO_POOL);
 
+        // Optional Iqra custom-dimension reports (gracefully degrade when unregistered in GA4 Admin)
+        var attemptsF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:operation"}],
+                 "metrics":[{"name":"eventCount"}],
+                 "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_attempt"}}},
+                 "limit":25}
+                """), IO_POOL);
+        var failuresF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:operation"},{"name":"customEvent:reason"}],
+                 "metrics":[{"name":"eventCount"}],
+                 "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_failure"}}},
+                 "limit":50}
+                """), IO_POOL);
+        var featuresF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:feature"}],
+                 "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
+                 "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_feature"}}},
+                 "limit":15,
+                 "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
+                """), IO_POOL);
+        var surfacesF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:app_surface"}],
+                 "metrics":[{"name":"activeUsers"}],
+                 "limit":6,
+                 "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
+                """), IO_POOL);
+        var versionsF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:iqra_version"}],
+                 "metrics":[{"name":"activeUsers"}],
+                 "limit":10,
+                 "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
+                """), IO_POOL);
+        var deliveryF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:delivery_mode"}],
+                 "metrics":[{"name":"eventCount"}],
+                 "limit":5}
+                """), IO_POOL);
+
+        CompletableFuture.allOf(summary28F, active7F, active1F, eventsF, countriesF,
+                newVsRetF, dailyTrendF, osF, attemptsF, failuresF, featuresF, surfacesF, versionsF, deliveryF).join();
+
+        JsonNode summary28 = summary28F.join();
         if (summary28 == null) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
         }
@@ -99,12 +191,28 @@ class AdminGa4Controller {
         result.put("generatedAt", now.toString());
         result.put("propertyId", propertyId);
 
-        ObjectNode summary = result.putObject("summary");
+        long dau = metricLong(active1F.join(), 0);
+        long wau = metricLong(active7F.join(), 0);
         JsonNode row28 = summary28.path("rows").path(0).path("metricValues");
-        summary.put("dau", metricLong(active1, 0));
-        summary.put("wau", metricLong(active7, 0));
-        summary.put("mau", row28.path(0).path("value").asLong(0));
+        long mau = row28.path(0).path("value").asLong(0);
+        long returningUsers28d = 0;
+        JsonNode nvr = newVsRetF.join();
+        if (nvr != null) {
+            for (JsonNode row : nvr.path("rows")) {
+                String label = row.path("dimensionValues").path(0).path("value").asText("");
+                if ("returning".equalsIgnoreCase(label)) {
+                    returningUsers28d += row.path("metricValues").path(0).path("value").asLong(0);
+                }
+            }
+        }
+
+        ObjectNode summary = result.putObject("summary");
+        summary.put("dau", dau);
+        summary.put("wau", wau);
+        summary.put("mau", mau);
+        summary.put("stickinessPct", mau > 0 ? Math.round((dau * 1000.0) / mau) / 10.0 : 0.0);
         summary.put("newUsers28d", row28.path(1).path("value").asLong(0));
+        summary.put("returningUsers28d", returningUsers28d);
         summary.put("sessions28d", row28.path(2).path("value").asLong(0));
         summary.put("engagedSessions28d", row28.path(3).path("value").asLong(0));
         summary.put("engagementRate", row28.path(4).path("value").asDouble(0));
@@ -112,6 +220,7 @@ class AdminGa4Controller {
         summary.put("pageViews28d", row28.path(6).path("value").asLong(0));
 
         ArrayNode topEvents = result.putArray("topEvents");
+        JsonNode events = eventsF.join();
         if (events != null) {
             for (JsonNode row : events.path("rows")) {
                 topEvents.addObject()
@@ -121,6 +230,7 @@ class AdminGa4Controller {
         }
 
         ArrayNode topCountries = result.putArray("topCountries");
+        JsonNode countries = countriesF.join();
         if (countries != null) {
             for (JsonNode row : countries.path("rows")) {
                 topCountries.addObject()
@@ -129,8 +239,167 @@ class AdminGa4Controller {
             }
         }
 
-        cache.set(new CachedReport(now.plus(CACHE_TTL), result));
+        ArrayNode dailyTrend = result.putArray("dailyTrend");
+        JsonNode trendNode = dailyTrendF.join();
+        if (trendNode != null) {
+            for (JsonNode row : trendNode.path("rows")) {
+                String rawDate = row.path("dimensionValues").path(0).path("value").asText("");
+                dailyTrend.addObject()
+                        .put("date", formatGaDate(rawDate))
+                        .put("activeUsers", row.path("metricValues").path(0).path("value").asLong(0))
+                        .put("sessions", row.path("metricValues").path(1).path("value").asLong(0));
+            }
+        }
+
+        ArrayNode operatingSystems = result.putArray("operatingSystems");
+        JsonNode osNode = osF.join();
+        if (osNode != null) {
+            for (JsonNode row : osNode.path("rows")) {
+                String os = row.path("dimensionValues").path(0).path("value").asText("");
+                if (os.isBlank() || "(not set)".equals(os)) continue;
+                operatingSystems.addObject()
+                        .put("os", os)
+                        .put("activeUsers", row.path("metricValues").path(0).path("value").asLong(0));
+            }
+        }
+
+        // Track unregistered custom dimensions
+        List<String> missingDims = new ArrayList<>();
+        ReportOutcome attemptsOut = attemptsF.join();
+        ReportOutcome failuresOut = failuresF.join();
+        ReportOutcome featuresOut = featuresF.join();
+        ReportOutcome surfacesOut = surfacesF.join();
+        ReportOutcome versionsOut = versionsF.join();
+        ReportOutcome deliveryOut = deliveryF.join();
+
+        if (attemptsOut.invalidDimension) missingDims.add("operation");
+        if (failuresOut.invalidDimension) missingDims.add("reason");
+        if (featuresOut.invalidDimension) missingDims.add("feature");
+        if (surfacesOut.invalidDimension) missingDims.add("app_surface");
+        if (versionsOut.invalidDimension) missingDims.add("iqra_version");
+        if (deliveryOut.invalidDimension) missingDims.add("delivery_mode");
+
+        ArrayNode opsArr = result.putArray("operations");
+        List<OperationHealth> ops = mergeOperations(attemptsOut.data, failuresOut.data);
+        for (OperationHealth op : ops) {
+            ObjectNode on = opsArr.addObject()
+                    .put("operation", op.operation)
+                    .put("attempts", op.attempts)
+                    .put("failures", op.failures);
+            if (op.successRatePct != null) on.put("successRatePct", op.successRatePct);
+            ArrayNode reasonsArr = on.putArray("topReasons");
+            for (ReasonCount rc : op.topReasons) {
+                reasonsArr.addObject().put("reason", rc.reason).put("count", rc.count);
+            }
+        }
+
+        ArrayNode featuresArr = result.putArray("features");
+        if (featuresOut.data != null) {
+            for (JsonNode row : featuresOut.data.path("rows")) {
+                String feat = row.path("dimensionValues").path(0).path("value").asText("");
+                if (feat.isBlank() || "(not set)".equals(feat)) continue;
+                featuresArr.addObject()
+                        .put("feature", feat)
+                        .put("count", row.path("metricValues").path(0).path("value").asLong(0))
+                        .put("users", row.path("metricValues").path(1).path("value").asLong(0));
+            }
+        }
+
+        ArrayNode surfacesArr = result.putArray("surfaces");
+        if (surfacesOut.data != null) {
+            for (JsonNode row : surfacesOut.data.path("rows")) {
+                String s = row.path("dimensionValues").path(0).path("value").asText("");
+                if (s.isBlank() || "(not set)".equals(s)) continue;
+                surfacesArr.addObject()
+                        .put("surface", s)
+                        .put("activeUsers", row.path("metricValues").path(0).path("value").asLong(0));
+            }
+        }
+
+        ArrayNode versionsArr = result.putArray("versions");
+        if (versionsOut.data != null) {
+            for (JsonNode row : versionsOut.data.path("rows")) {
+                String v = row.path("dimensionValues").path(0).path("value").asText("");
+                if (v.isBlank() || "(not set)".equals(v)) continue;
+                versionsArr.addObject()
+                        .put("version", v)
+                        .put("activeUsers", row.path("metricValues").path(0).path("value").asLong(0));
+            }
+        }
+
+        ArrayNode deliveryArr = result.putArray("deliveryModes");
+        if (deliveryOut.data != null) {
+            for (JsonNode row : deliveryOut.data.path("rows")) {
+                String m = row.path("dimensionValues").path(0).path("value").asText("");
+                if (m.isBlank() || "(not set)".equals(m)) continue;
+                deliveryArr.addObject()
+                        .put("mode", m)
+                        .put("count", row.path("metricValues").path(0).path("value").asLong(0));
+            }
+        }
+
+        result.put("customDimensionsReady", missingDims.isEmpty());
+        ArrayNode missingArr = result.putArray("missingCustomDimensions");
+        for (String d : missingDims) missingArr.add(d);
+
+        cache.set(new CachedReport(now, now.plus(CACHE_TTL), result));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
+
+    static String formatGaDate(String raw) {
+        if (raw != null && raw.length() == 8 && raw.chars().allMatch(Character::isDigit)) {
+            return raw.substring(0, 4) + "-" + raw.substring(4, 6) + "-" + raw.substring(6, 8);
+        }
+        return raw == null ? "" : raw;
+    }
+
+    static List<OperationHealth> mergeOperations(JsonNode attemptsData, JsonNode failuresData) {
+        Map<String, long[]> counts = new LinkedHashMap<>();
+        Map<String, Map<String, Long>> reasonsByOp = new LinkedHashMap<>();
+
+        if (attemptsData != null) {
+            for (JsonNode row : attemptsData.path("rows")) {
+                String op = row.path("dimensionValues").path(0).path("value").asText("");
+                if (op.isBlank() || "(not set)".equals(op)) continue;
+                long c = row.path("metricValues").path(0).path("value").asLong(0);
+                counts.computeIfAbsent(op, k -> new long[2])[0] += c;
+            }
+        }
+        if (failuresData != null) {
+            for (JsonNode row : failuresData.path("rows")) {
+                String op = row.path("dimensionValues").path(0).path("value").asText("");
+                String reason = row.path("dimensionValues").path(1).path("value").asText("failed");
+                if (op.isBlank() || "(not set)".equals(op)) continue;
+                long c = row.path("metricValues").path(0).path("value").asLong(0);
+                counts.computeIfAbsent(op, k -> new long[2])[1] += c;
+                reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>())
+                        .merge(reason.isBlank() || "(not set)".equals(reason) ? "failed" : reason, c, Long::sum);
+            }
+        }
+
+        List<OperationHealth> out = new ArrayList<>();
+        for (var e : counts.entrySet()) {
+            String op = e.getKey();
+            long attempts = e.getValue()[0];
+            long failures = e.getValue()[1];
+            Double rate = null;
+            if (attempts > 0) {
+                double ok = Math.max(0.0, attempts - failures);
+                rate = Math.round((ok * 1000.0) / attempts) / 10.0;
+            }
+            List<ReasonCount> topReasons = new ArrayList<>();
+            Map<String, Long> rm = reasonsByOp.get(op);
+            if (rm != null) {
+                rm.entrySet().stream()
+                        .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                        .limit(4)
+                        .forEach(re -> topReasons.add(new ReasonCount(re.getKey(), re.getValue())));
+            }
+            out.add(new OperationHealth(op, attempts, failures, rate, topReasons));
+        }
+        out.sort(Comparator.comparingLong(OperationHealth::failures).reversed()
+                .thenComparing(Comparator.comparingLong(OperationHealth::attempts).reversed()));
+        return out;
     }
 
     private String fetchScopedAccessToken() {
@@ -154,22 +423,29 @@ class AdminGa4Controller {
     }
 
     private JsonNode runReport(String token, String body) {
+        return runReportChecked(token, body).data;
+    }
+
+    private ReportOutcome runReportChecked(String token, String body) {
         try {
             String url = "https://analyticsdata.googleapis.com/v1beta/properties/" + propertyId + ":runReport";
             var req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(8))
+                    .timeout(Duration.ofSeconds(6))
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build();
             var res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() == 400 && res.body() != null && res.body().contains("not a valid dimension")) {
+                return new ReportOutcome(null, true);
+            }
             if (res.statusCode() != 200) {
                 log.warn("ga4.report.http propertyId={} status={} body={}", propertyId, res.statusCode(), snippet(res.body()));
-                return null;
+                return new ReportOutcome(null, false);
             }
-            return json.readTree(res.body());
+            return new ReportOutcome(json.readTree(res.body()), false);
         } catch (Exception e) {
             log.warn("ga4.report.error propertyId={} type={} msg={}", propertyId, e.getClass().getSimpleName(), snippet(e.getMessage()));
-            return null;
+            return new ReportOutcome(null, false);
         }
     }
 
