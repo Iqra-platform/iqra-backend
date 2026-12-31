@@ -67,4 +67,50 @@ class AdminTelemetryHelpersTest {
         assertEquals("book_open", merged.get(1).operation());
         assertEquals(99.0, merged.get(1).successRatePct());
     }
+
+    @Test
+    void mergeOperationsV2HandlesSyncAutoFailuresOnlyAndLegacyMerge() throws Exception {
+        var v2 = json.readTree("""
+                {"rows":[
+                  {"dimensionValues":[{"value":"sync_manual"},{"value":"ok"},{"value":"(not set)"}],"metricValues":[{"value":"18"}]},
+                  {"dimensionValues":[{"value":"sync_manual"},{"value":"fail"},{"value":"timeout"}],"metricValues":[{"value":"2"}]},
+                  {"dimensionValues":[{"value":"sync_auto"},{"value":"fail"},{"value":"offline"}],"metricValues":[{"value":"5"}]}
+                ]}
+                """);
+        var legacyAttempts = json.readTree("""
+                {"rows":[
+                  {"dimensionValues":[{"value":"download"}],"metricValues":[{"value":"10"}]}
+                ]}
+                """);
+        var merged = AdminGa4Controller.mergeOperationsV2(v2, legacyAttempts, null);
+        assertEquals(3, merged.size());
+        var syncAuto = merged.stream().filter(o -> "sync_auto".equals(o.operation())).findFirst().orElseThrow();
+        assertEquals(0, syncAuto.attempts());
+        assertEquals(5, syncAuto.failures());
+        assertNull(syncAuto.successRatePct());
+        assertEquals("offline", syncAuto.topReasons().getFirst().reason());
+
+        var syncManual = merged.stream().filter(o -> "sync_manual".equals(o.operation())).findFirst().orElseThrow();
+        assertEquals(20, syncManual.attempts());
+        assertEquals(2, syncManual.failures());
+        assertEquals(90.0, syncManual.successRatePct());
+    }
+
+    @Test
+    void buildActivationFunnelOrdersStepsCanonically() throws Exception {
+        var data = json.readTree("""
+                {"rows":[
+                  {"dimensionValues":[{"value":"first_book_opened"}],"metricValues":[{"value":"4"}]},
+                  {"dimensionValues":[{"value":"sign_in"}],"metricValues":[{"value":"10"}]}
+                ]}
+                """);
+        var funnel = AdminGa4Controller.buildActivationFunnel(data);
+        assertEquals(5, funnel.size());
+        assertEquals("sign_in", funnel.getFirst().step());
+        assertEquals(10, funnel.getFirst().users());
+        assertEquals("drive_connected", funnel.get(1).step());
+        assertEquals(0, funnel.get(1).users());
+        assertEquals("first_book_opened", funnel.get(3).step());
+        assertEquals(4, funnel.get(3).users());
+    }
 }

@@ -38,8 +38,10 @@ class AdminGa4Controller {
     private static final Logger log = LoggerFactory.getLogger(AdminGa4Controller.class);
     private static final Duration CACHE_TTL = Duration.ofMinutes(15);
     private static final Duration MIN_REFRESH_INTERVAL = Duration.ofSeconds(60);
+    private static final List<String> ACTIVATION_ORDER = List.of(
+            "sign_in", "drive_connected", "first_book_added", "first_book_opened", "first_annotation");
 
-    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(6, r -> {
+    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(8, r -> {
         Thread t = new Thread(r, "iqra-ga4-io");
         t.setDaemon(true);
         return t;
@@ -49,6 +51,8 @@ class AdminGa4Controller {
     record ReportOutcome(JsonNode data, boolean invalidDimension) {}
     record ReasonCount(String reason, long count) {}
     record OperationHealth(String operation, long attempts, long failures, Double successRatePct, List<ReasonCount> topReasons) {}
+    record ActivationStepCount(String step, long users) {}
+    record ReadingSummary(long booksAdded, long booksOpened, long milestones, long pdfEvents, long epubEvents) {}
 
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
@@ -87,7 +91,7 @@ class AdminGa4Controller {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
         }
 
-        // Standard GA4 reports (parallel)
+        // Standard GA4 reports (parallel). NOTE: DAU uses today..today (true 1-day count).
         var summary28F = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"},{"name":"newUsers"},{"name":"sessions"},
@@ -99,7 +103,7 @@ class AdminGa4Controller {
                  "metrics":[{"name":"activeUsers"}]}
                 """), IO_POOL);
         var active1F = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"yesterday","endDate":"today"}],
+                {"dateRanges":[{"startDate":"today","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"}]}
                 """), IO_POOL);
         var eventsF = CompletableFuture.supplyAsync(() -> runReport(token, """
@@ -135,7 +139,34 @@ class AdminGa4Controller {
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
                 """), IO_POOL);
 
-        // Optional Iqra custom-dimension reports (gracefully degrade when unregistered in GA4 Admin)
+        // Optional Iqra custom-dimension reports (v2 + legacy v1 merged for smooth transition)
+        var userStatesF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:user_state"}],
+                 "metrics":[{"name":"activeUsers"}],
+                 "limit":5}
+                """), IO_POOL);
+        var activationF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:step"}],
+                 "metrics":[{"name":"activeUsers"}],
+                 "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_activation"}}},
+                 "limit":10}
+                """), IO_POOL);
+        var readingF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:action"},{"name":"customEvent:format"}],
+                 "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
+                 "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_reading"}}},
+                 "limit":20}
+                """), IO_POOL);
+        var opsV2F = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
+                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                 "dimensions":[{"name":"customEvent:operation"},{"name":"customEvent:outcome"},{"name":"customEvent:reason"}],
+                 "metrics":[{"name":"eventCount"}],
+                 "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_operation"}}},
+                 "limit":100}
+                """), IO_POOL);
         var attemptsF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
                 {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:operation"}],
@@ -180,7 +211,8 @@ class AdminGa4Controller {
                 """), IO_POOL);
 
         CompletableFuture.allOf(summary28F, active7F, active1F, eventsF, countriesF,
-                newVsRetF, dailyTrendF, osF, attemptsF, failuresF, featuresF, surfacesF, versionsF, deliveryF).join();
+                newVsRetF, dailyTrendF, osF, userStatesF, activationF, readingF, opsV2F,
+                attemptsF, failuresF, featuresF, surfacesF, versionsF, deliveryF).join();
 
         JsonNode summary28 = summary28F.join();
         if (summary28 == null) {
@@ -263,8 +295,12 @@ class AdminGa4Controller {
             }
         }
 
-        // Track unregistered custom dimensions
+        // Track unregistered custom dimensions (v2 taxonomy)
         List<String> missingDims = new ArrayList<>();
+        ReportOutcome userStatesOut = userStatesF.join();
+        ReportOutcome activationOut = activationF.join();
+        ReportOutcome readingOut = readingF.join();
+        ReportOutcome opsV2Out = opsV2F.join();
         ReportOutcome attemptsOut = attemptsF.join();
         ReportOutcome failuresOut = failuresF.join();
         ReportOutcome featuresOut = featuresF.join();
@@ -273,14 +309,43 @@ class AdminGa4Controller {
         ReportOutcome deliveryOut = deliveryF.join();
 
         if (attemptsOut.invalidDimension) missingDims.add("operation");
+        if (opsV2Out.invalidDimension) missingDims.add("outcome");
         if (failuresOut.invalidDimension) missingDims.add("reason");
         if (featuresOut.invalidDimension) missingDims.add("feature");
+        if (activationOut.invalidDimension) missingDims.add("step");
+        if (userStatesOut.invalidDimension) missingDims.add("user_state");
         if (surfacesOut.invalidDimension) missingDims.add("app_surface");
         if (versionsOut.invalidDimension) missingDims.add("iqra_version");
         if (deliveryOut.invalidDimension) missingDims.add("delivery_mode");
 
+        ArrayNode userStatesArr = result.putArray("userStates");
+        if (userStatesOut.data != null) {
+            for (JsonNode row : userStatesOut.data.path("rows")) {
+                String st = row.path("dimensionValues").path(0).path("value").asText("");
+                if (st.isBlank() || "(not set)".equals(st)) continue;
+                userStatesArr.addObject()
+                        .put("state", st)
+                        .put("activeUsers", row.path("metricValues").path(0).path("value").asLong(0));
+            }
+        }
+
+        ArrayNode activationArr = result.putArray("activationFunnel");
+        for (ActivationStepCount asc : buildActivationFunnel(activationOut.data)) {
+            activationArr.addObject().put("step", asc.step).put("users", asc.users);
+        }
+
+        if (readingOut.data != null && readingOut.data.path("rows").isArray() && !readingOut.data.path("rows").isEmpty()) {
+            ReadingSummary rs = summarizeReading(readingOut.data);
+            result.putObject("reading")
+                    .put("booksAdded", rs.booksAdded)
+                    .put("booksOpened", rs.booksOpened)
+                    .put("milestones", rs.milestones)
+                    .put("pdfEvents", rs.pdfEvents)
+                    .put("epubEvents", rs.epubEvents);
+        }
+
         ArrayNode opsArr = result.putArray("operations");
-        List<OperationHealth> ops = mergeOperations(attemptsOut.data, failuresOut.data);
+        List<OperationHealth> ops = mergeOperationsV2(opsV2Out.data, attemptsOut.data, failuresOut.data);
         for (OperationHealth op : ops) {
             ObjectNode on = opsArr.addObject()
                     .put("operation", op.operation)
@@ -353,27 +418,84 @@ class AdminGa4Controller {
         return raw == null ? "" : raw;
     }
 
+    static List<ActivationStepCount> buildActivationFunnel(JsonNode activationData) {
+        if (activationData == null) return List.of();
+        Map<String, Long> byStep = new LinkedHashMap<>();
+        for (JsonNode row : activationData.path("rows")) {
+            String step = row.path("dimensionValues").path(0).path("value").asText("");
+            if (step.isBlank() || "(not set)".equals(step)) continue;
+            byStep.merge(step, row.path("metricValues").path(0).path("value").asLong(0), Long::sum);
+        }
+        if (byStep.isEmpty()) return List.of();
+        List<ActivationStepCount> ordered = new ArrayList<>();
+        for (String s : ACTIVATION_ORDER) {
+            ordered.add(new ActivationStepCount(s, byStep.getOrDefault(s, 0L)));
+        }
+        return ordered;
+    }
+
+    static ReadingSummary summarizeReading(JsonNode readingData) {
+        long added = 0, opened = 0, milestones = 0, pdf = 0, epub = 0;
+        if (readingData != null) {
+            for (JsonNode row : readingData.path("rows")) {
+                String action = row.path("dimensionValues").path(0).path("value").asText("");
+                String format = row.path("dimensionValues").path(1).path("value").asText("");
+                long count = row.path("metricValues").path(0).path("value").asLong(0);
+                if ("book_added".equals(action)) added += count;
+                else if ("book_opened".equals(action)) opened += count;
+                else if ("milestone".equals(action)) milestones += count;
+                if ("pdf".equalsIgnoreCase(format)) pdf += count;
+                else if ("epub".equalsIgnoreCase(format)) epub += count;
+            }
+        }
+        return new ReadingSummary(added, opened, milestones, pdf, epub);
+    }
+
     static List<OperationHealth> mergeOperations(JsonNode attemptsData, JsonNode failuresData) {
+        return mergeOperationsV2(null, attemptsData, failuresData);
+    }
+
+    static List<OperationHealth> mergeOperationsV2(JsonNode opsV2Data, JsonNode legacyAttemptsData, JsonNode legacyFailuresData) {
         Map<String, long[]> counts = new LinkedHashMap<>();
         Map<String, Map<String, Long>> reasonsByOp = new LinkedHashMap<>();
 
-        if (attemptsData != null) {
-            for (JsonNode row : attemptsData.path("rows")) {
+        if (opsV2Data != null) {
+            for (JsonNode row : opsV2Data.path("rows")) {
+                String op = row.path("dimensionValues").path(0).path("value").asText("");
+                String outcome = row.path("dimensionValues").path(1).path("value").asText("");
+                String reason = row.path("dimensionValues").path(2).path("value").asText("failed");
+                if (op.isBlank() || "(not set)".equals(op)) continue;
+                long c = row.path("metricValues").path(0).path("value").asLong(0);
+                long[] pair = counts.computeIfAbsent(op, k -> new long[2]);
+                if ("ok".equalsIgnoreCase(outcome)) {
+                    pair[0] += c;
+                } else if ("fail".equalsIgnoreCase(outcome)) {
+                    // sync_auto emits failures only so attempts stays 0 (successRatePct = null).
+                    if (!"sync_auto".equals(op)) pair[0] += c;
+                    pair[1] += c;
+                    String normalized = (reason.isBlank() || "(not set)".equals(reason)) ? "failed" : reason;
+                    reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>()).merge(normalized, c, Long::sum);
+                }
+            }
+        }
+
+        if (legacyAttemptsData != null) {
+            for (JsonNode row : legacyAttemptsData.path("rows")) {
                 String op = row.path("dimensionValues").path(0).path("value").asText("");
                 if (op.isBlank() || "(not set)".equals(op)) continue;
                 long c = row.path("metricValues").path(0).path("value").asLong(0);
                 counts.computeIfAbsent(op, k -> new long[2])[0] += c;
             }
         }
-        if (failuresData != null) {
-            for (JsonNode row : failuresData.path("rows")) {
+        if (legacyFailuresData != null) {
+            for (JsonNode row : legacyFailuresData.path("rows")) {
                 String op = row.path("dimensionValues").path(0).path("value").asText("");
                 String reason = row.path("dimensionValues").path(1).path("value").asText("failed");
                 if (op.isBlank() || "(not set)".equals(op)) continue;
                 long c = row.path("metricValues").path(0).path("value").asLong(0);
                 counts.computeIfAbsent(op, k -> new long[2])[1] += c;
-                reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>())
-                        .merge(reason.isBlank() || "(not set)".equals(reason) ? "failed" : reason, c, Long::sum);
+                String normalized = (reason.isBlank() || "(not set)".equals(reason)) ? "failed" : reason;
+                reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>()).merge(normalized, c, Long::sum);
             }
         }
 
@@ -383,7 +505,7 @@ class AdminGa4Controller {
             long attempts = e.getValue()[0];
             long failures = e.getValue()[1];
             Double rate = null;
-            if (attempts > 0) {
+            if (!"sync_auto".equals(op) && attempts > 0) {
                 double ok = Math.max(0.0, attempts - failures);
                 rate = Math.round((ok * 1000.0) / attempts) / 10.0;
             }
