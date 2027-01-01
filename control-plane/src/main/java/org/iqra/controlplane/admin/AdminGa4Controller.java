@@ -41,11 +41,7 @@ class AdminGa4Controller {
     private static final List<String> ACTIVATION_ORDER = List.of(
             "sign_in", "drive_connected", "first_book_added", "first_book_opened", "first_annotation");
 
-    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(8, r -> {
-        Thread t = new Thread(r, "iqra-ga4-io");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService IO_POOL = Executors.newVirtualThreadPerTaskExecutor();
 
     private record CachedReport(Instant fetchedAt, Instant expiresAt, JsonNode payload) {}
     record ReportOutcome(JsonNode data, boolean invalidDimension) {}
@@ -552,7 +548,7 @@ class AdminGa4Controller {
         try {
             String url = "https://analyticsdata.googleapis.com/v1beta/properties/" + propertyId + ":runReport";
             var req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(5))
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body)).build();
