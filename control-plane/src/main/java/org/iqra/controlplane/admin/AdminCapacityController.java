@@ -34,7 +34,6 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -46,11 +45,7 @@ class AdminCapacityController {
     private static final double DO_DEFAULT_MEMORY_GB = 0.125; // 128 MB default DO memory footprint
     private static final int SCHEMA_VERSION = 3;
 
-    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(8, r -> {
-        Thread t = new Thread(r, "iqra-capacity-io");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final ExecutorService IO_POOL = Executors.newVirtualThreadPerTaskExecutor();
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
@@ -119,7 +114,6 @@ class AdminCapacityController {
     }
 
     @PostMapping("/admin/capacity/refresh")
-    @Transactional
     ResponseEntity<JsonNode> refresh(HttpServletRequest request) {
         String actor = owner(request);
         Instant now = Instant.now();
@@ -403,7 +397,7 @@ class AdminCapacityController {
         var projectFut = CompletableFuture.supplyAsync(() -> {
             try {
                 var req = HttpRequest.newBuilder(URI.create("https://console.neon.tech/api/v2/projects/" + projectId))
-                        .timeout(Duration.ofSeconds(6))
+                        .timeout(Duration.ofSeconds(5))
                         .header("Authorization", "Bearer " + apiKey)
                         .header("Accept", "application/json")
                         .GET().build();
@@ -1138,7 +1132,7 @@ class AdminCapacityController {
             ObjectNode payload = json.createObjectNode().put("query", query);
             payload.set("variables", variables);
             var req = HttpRequest.newBuilder(URI.create("https://api.cloudflare.com/client/v4/graphql"))
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(5))
                     .header("Authorization", "Bearer " + token)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
@@ -1195,7 +1189,7 @@ class AdminCapacityController {
                     + "&aggregation.perSeriesAligner=" + encode(aligner)
                     + "&aggregation.crossSeriesReducer=" + encode(reducer);
             var req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(5))
                     .header("Authorization", "Bearer " + accessToken)
                     .header("Accept", "application/json")
                     .GET().build();
