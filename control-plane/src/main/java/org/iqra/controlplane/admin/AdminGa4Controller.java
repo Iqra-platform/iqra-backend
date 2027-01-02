@@ -16,10 +16,11 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,20 +41,22 @@ class AdminGa4Controller {
     private static final Duration MIN_REFRESH_INTERVAL = Duration.ofSeconds(60);
     private static final List<String> ACTIVATION_ORDER = List.of(
             "sign_in", "drive_connected", "first_book_added", "first_book_opened", "first_annotation");
+    private static final Set<String> NON_OPERATION_FEATURES = Set.of(
+            "practice", "stats", "highlight", "area_highlight", "review", "edit", "note", "search", "backup_export");
 
     private static final ExecutorService IO_POOL = Executors.newVirtualThreadPerTaskExecutor();
 
     private record CachedReport(Instant fetchedAt, Instant expiresAt, JsonNode payload) {}
     record ReportOutcome(JsonNode data, boolean invalidDimension) {}
-    record ReasonCount(String reason, long count) {}
-    record OperationHealth(String operation, long attempts, long failures, Double successRatePct, List<ReasonCount> topReasons) {}
+    record ReasonCount(String reason, long count, long users) {}
+    record OperationHealth(String operation, long attempts, long failures, long failedUsers, Double successRatePct, List<ReasonCount> topReasons) {}
     record ActivationStepCount(String step, long users) {}
     record ReadingSummary(long booksAdded, long booksOpened, long milestones, long pdfEvents, long epubEvents) {}
 
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
     private final String propertyId;
-    private final AtomicReference<CachedReport> cache = new AtomicReference<>();
+    private final ConcurrentHashMap<Integer, CachedReport> cache = new ConcurrentHashMap<>();
 
     AdminGa4Controller(ObjectMapper json, @Value("${GA4_PROPERTY_ID:}") String propertyId) {
         this.json = json;
@@ -63,7 +66,8 @@ class AdminGa4Controller {
     @GetMapping("/admin/analytics/ga4")
     ResponseEntity<JsonNode> report(
             HttpServletRequest request,
-            @RequestParam(name = "refresh", defaultValue = "false") boolean forceRefresh) {
+            @RequestParam(name = "refresh", defaultValue = "false") boolean forceRefresh,
+            @RequestParam(name = "days", defaultValue = "28") int daysParam) {
         Object role = request.getAttribute("iqra.admin.role");
         if (!"owner".equals(role) && !"viewer".equals(role)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -71,8 +75,15 @@ class AdminGa4Controller {
         if (propertyId.isBlank()) {
             return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
         }
+        int days = switch (daysParam) {
+            case 1, 7, 28, 90 -> daysParam;
+            default -> 28;
+        };
+        String startDate = days == 1 ? "today" : (days + "daysAgo");
+        String trendStartDate = days <= 7 ? "7daysAgo" : (days <= 28 ? "14daysAgo" : "30daysAgo");
+
         Instant now = Instant.now();
-        CachedReport existing = cache.get();
+        CachedReport existing = cache.get(days);
         if (existing != null) {
             boolean fresh = existing.expiresAt().isAfter(now);
             boolean withinCooldown = existing.fetchedAt().plus(MIN_REFRESH_INTERVAL).isAfter(now);
@@ -87,13 +98,13 @@ class AdminGa4Controller {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
         }
 
-        // Standard GA4 reports (parallel). NOTE: DAU uses today..today (true 1-day count).
-        var summary28F = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+        // Standard GA4 reports (parallel). DAU/WAU/MAU always reflect true 1d/7d/28d definitions.
+        var summaryF = CompletableFuture.supplyAsync(() -> runReport(token, """
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"},{"name":"newUsers"},{"name":"sessions"},
                             {"name":"engagedSessions"},{"name":"engagementRate"},
                             {"name":"averageSessionDuration"},{"name":"screenPageViews"}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var active7F = CompletableFuture.supplyAsync(() -> runReport(token, """
                 {"dateRanges":[{"startDate":"7daysAgo","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"}]}
@@ -102,134 +113,141 @@ class AdminGa4Controller {
                 {"dateRanges":[{"startDate":"today","endDate":"today"}],
                  "metrics":[{"name":"activeUsers"}]}
                 """), IO_POOL);
+        var active28F = days == 28
+                ? CompletableFuture.<JsonNode>completedFuture(null)
+                : CompletableFuture.supplyAsync(() -> runReport(token, """
+                        {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                         "metrics":[{"name":"activeUsers"}]}
+                        """), IO_POOL);
         var eventsF = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"eventName"}],
                  "metrics":[{"name":"eventCount"}],
                  "limit":12,
                  "orderBys":[{"metric":{"metricName":"eventCount"},"desc":true}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var countriesF = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"country"}],
                  "metrics":[{"name":"activeUsers"}],
                  "limit":8,
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var newVsRetF = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"newVsReturning"}],
                  "metrics":[{"name":"activeUsers"}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var dailyTrendF = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"14daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"date"}],
                  "metrics":[{"name":"activeUsers"},{"name":"sessions"}],
                  "orderBys":[{"dimension":{"dimensionName":"date"},"desc":false}]}
-                """), IO_POOL);
+                """.formatted(trendStartDate)), IO_POOL);
         var osF = CompletableFuture.supplyAsync(() -> runReport(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"operatingSystem"}],
                  "metrics":[{"name":"activeUsers"}],
                  "limit":8,
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
 
         // Optional Iqra custom-dimension reports (v2 + legacy v1 merged for smooth transition)
         var userStatesF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:user_state"}],
                  "metrics":[{"name":"activeUsers"}],
                  "limit":5}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var activationF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:step"}],
                  "metrics":[{"name":"activeUsers"}],
                  "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_activation"}}},
                  "limit":10}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var readingF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:action"},{"name":"customEvent:format"}],
                  "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
                  "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_reading"}}},
                  "limit":20}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var opsV2F = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:operation"},{"name":"customEvent:outcome"},{"name":"customEvent:reason"}],
-                 "metrics":[{"name":"eventCount"}],
+                 "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
                  "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_operation"}}},
                  "limit":100}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var attemptsF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:operation"}],
-                 "metrics":[{"name":"eventCount"}],
+                 "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
                  "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_attempt"}}},
                  "limit":25}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var failuresF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:operation"},{"name":"customEvent:reason"}],
-                 "metrics":[{"name":"eventCount"}],
+                 "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
                  "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_failure"}}},
                  "limit":50}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var featuresF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:feature"}],
                  "metrics":[{"name":"eventCount"},{"name":"activeUsers"}],
                  "dimensionFilter":{"filter":{"fieldName":"eventName","stringFilter":{"value":"iqra_feature"}}},
                  "limit":15,
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var surfacesF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:app_surface"}],
                  "metrics":[{"name":"activeUsers"}],
                  "limit":6,
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var versionsF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:iqra_version"}],
                  "metrics":[{"name":"activeUsers"}],
                  "limit":10,
                  "orderBys":[{"metric":{"metricName":"activeUsers"},"desc":true}]}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
         var deliveryF = CompletableFuture.supplyAsync(() -> runReportChecked(token, """
-                {"dateRanges":[{"startDate":"28daysAgo","endDate":"today"}],
+                {"dateRanges":[{"startDate":"%s","endDate":"today"}],
                  "dimensions":[{"name":"customEvent:delivery_mode"}],
                  "metrics":[{"name":"eventCount"}],
                  "limit":5}
-                """), IO_POOL);
+                """.formatted(startDate)), IO_POOL);
 
-        CompletableFuture.allOf(summary28F, active7F, active1F, eventsF, countriesF,
+        CompletableFuture.allOf(summaryF, active7F, active1F, active28F, eventsF, countriesF,
                 newVsRetF, dailyTrendF, osF, userStatesF, activationF, readingF, opsV2F,
                 attemptsF, failuresF, featuresF, surfacesF, versionsF, deliveryF).join();
 
-        JsonNode summary28 = summary28F.join();
-        if (summary28 == null) {
+        JsonNode summaryWindow = summaryF.join();
+        if (summaryWindow == null) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
         }
 
         ObjectNode result = json.createObjectNode();
         result.put("generatedAt", now.toString());
         result.put("propertyId", propertyId);
+        result.put("windowDays", days);
 
         long dau = metricLong(active1F.join(), 0);
         long wau = metricLong(active7F.join(), 0);
-        JsonNode row28 = summary28.path("rows").path(0).path("metricValues");
-        long mau = row28.path(0).path("value").asLong(0);
-        long returningUsers28d = 0;
+        JsonNode rowWin = summaryWindow.path("rows").path(0).path("metricValues");
+        long mau = days == 28 ? rowWin.path(0).path("value").asLong(0) : metricLong(active28F.join(), 0);
+        long returningUsers = 0;
         JsonNode nvr = newVsRetF.join();
         if (nvr != null) {
             for (JsonNode row : nvr.path("rows")) {
                 String label = row.path("dimensionValues").path(0).path("value").asText("");
                 if ("returning".equalsIgnoreCase(label)) {
-                    returningUsers28d += row.path("metricValues").path(0).path("value").asLong(0);
+                    returningUsers += row.path("metricValues").path(0).path("value").asLong(0);
                 }
             }
         }
@@ -239,13 +257,13 @@ class AdminGa4Controller {
         summary.put("wau", wau);
         summary.put("mau", mau);
         summary.put("stickinessPct", mau > 0 ? Math.round((dau * 1000.0) / mau) / 10.0 : 0.0);
-        summary.put("newUsers28d", row28.path(1).path("value").asLong(0));
-        summary.put("returningUsers28d", returningUsers28d);
-        summary.put("sessions28d", row28.path(2).path("value").asLong(0));
-        summary.put("engagedSessions28d", row28.path(3).path("value").asLong(0));
-        summary.put("engagementRate", row28.path(4).path("value").asDouble(0));
-        summary.put("avgSessionSec", row28.path(5).path("value").asDouble(0));
-        summary.put("pageViews28d", row28.path(6).path("value").asLong(0));
+        summary.put("newUsers28d", rowWin.path(1).path("value").asLong(0));
+        summary.put("returningUsers28d", returningUsers);
+        summary.put("sessions28d", rowWin.path(2).path("value").asLong(0));
+        summary.put("engagedSessions28d", rowWin.path(3).path("value").asLong(0));
+        summary.put("engagementRate", rowWin.path(4).path("value").asDouble(0));
+        summary.put("avgSessionSec", rowWin.path(5).path("value").asDouble(0));
+        summary.put("pageViews28d", rowWin.path(6).path("value").asLong(0));
 
         ArrayNode topEvents = result.putArray("topEvents");
         JsonNode events = eventsF.join();
@@ -346,11 +364,13 @@ class AdminGa4Controller {
             ObjectNode on = opsArr.addObject()
                     .put("operation", op.operation)
                     .put("attempts", op.attempts)
-                    .put("failures", op.failures);
+                    .put("failures", op.failures)
+                    .put("failedUsers", op.failedUsers);
             if (op.successRatePct != null) on.put("successRatePct", op.successRatePct);
             ArrayNode reasonsArr = on.putArray("topReasons");
             for (ReasonCount rc : op.topReasons) {
-                reasonsArr.addObject().put("reason", rc.reason).put("count", rc.count);
+                ObjectNode rn = reasonsArr.addObject().put("reason", rc.reason).put("count", rc.count);
+                if (rc.users > 0) rn.put("users", rc.users);
             }
         }
 
@@ -403,7 +423,7 @@ class AdminGa4Controller {
         ArrayNode missingArr = result.putArray("missingCustomDimensions");
         for (String d : missingDims) missingArr.add(d);
 
-        cache.set(new CachedReport(now, now.plus(CACHE_TTL), result));
+        cache.put(days, new CachedReport(now, now.plus(CACHE_TTL), result));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
@@ -453,7 +473,8 @@ class AdminGa4Controller {
 
     static List<OperationHealth> mergeOperationsV2(JsonNode opsV2Data, JsonNode legacyAttemptsData, JsonNode legacyFailuresData) {
         Map<String, long[]> counts = new LinkedHashMap<>();
-        Map<String, Map<String, Long>> reasonsByOp = new LinkedHashMap<>();
+        // [0] = count, [1] = max activeUsers observed on that reason row (conservative non-double-counting)
+        Map<String, Map<String, long[]>> reasonsByOp = new LinkedHashMap<>();
 
         if (opsV2Data != null) {
             for (JsonNode row : opsV2Data.path("rows")) {
@@ -462,15 +483,20 @@ class AdminGa4Controller {
                 String reason = row.path("dimensionValues").path(2).path("value").asText("failed");
                 if (op.isBlank() || "(not set)".equals(op)) continue;
                 long c = row.path("metricValues").path(0).path("value").asLong(0);
-                long[] pair = counts.computeIfAbsent(op, k -> new long[2]);
+                long u = row.path("metricValues").path(1).path("value").asLong(0);
+                long[] pair = counts.computeIfAbsent(op, k -> new long[3]);
                 if ("ok".equalsIgnoreCase(outcome)) {
                     pair[0] += c;
                 } else if ("fail".equalsIgnoreCase(outcome)) {
                     // sync_auto emits failures only so attempts stays 0 (successRatePct = null).
                     if (!"sync_auto".equals(op)) pair[0] += c;
                     pair[1] += c;
+                    pair[2] = Math.max(pair[2], u);
                     String normalized = (reason.isBlank() || "(not set)".equals(reason)) ? "failed" : reason;
-                    reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>()).merge(normalized, c, Long::sum);
+                    long[] rStat = reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>())
+                            .computeIfAbsent(normalized, k -> new long[2]);
+                    rStat[0] += c;
+                    rStat[1] = Math.max(rStat[1], u);
                 }
             }
         }
@@ -480,7 +506,7 @@ class AdminGa4Controller {
                 String op = row.path("dimensionValues").path(0).path("value").asText("");
                 if (op.isBlank() || "(not set)".equals(op)) continue;
                 long c = row.path("metricValues").path(0).path("value").asLong(0);
-                counts.computeIfAbsent(op, k -> new long[2])[0] += c;
+                counts.computeIfAbsent(op, k -> new long[3])[0] += c;
             }
         }
         if (legacyFailuresData != null) {
@@ -489,9 +515,15 @@ class AdminGa4Controller {
                 String reason = row.path("dimensionValues").path(1).path("value").asText("failed");
                 if (op.isBlank() || "(not set)".equals(op)) continue;
                 long c = row.path("metricValues").path(0).path("value").asLong(0);
-                counts.computeIfAbsent(op, k -> new long[2])[1] += c;
+                long u = row.path("metricValues").path(1).path("value").asLong(0);
+                long[] pair = counts.computeIfAbsent(op, k -> new long[3]);
+                pair[1] += c;
+                pair[2] = Math.max(pair[2], u);
                 String normalized = (reason.isBlank() || "(not set)".equals(reason)) ? "failed" : reason;
-                reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>()).merge(normalized, c, Long::sum);
+                long[] rStat = reasonsByOp.computeIfAbsent(op, k -> new LinkedHashMap<>())
+                        .computeIfAbsent(normalized, k -> new long[2]);
+                rStat[0] += c;
+                rStat[1] = Math.max(rStat[1], u);
             }
         }
 
@@ -500,20 +532,23 @@ class AdminGa4Controller {
             String op = e.getKey();
             long attempts = e.getValue()[0];
             long failures = e.getValue()[1];
+            long failedUsers = e.getValue()[2];
+            // Keep Operations Health focused on real operations; exclude zero-failure legacy UI feature clicks.
+            if (failures == 0 && NON_OPERATION_FEATURES.contains(op)) continue;
             Double rate = null;
             if (!"sync_auto".equals(op) && attempts > 0) {
                 double ok = Math.max(0.0, attempts - failures);
                 rate = Math.round((ok * 1000.0) / attempts) / 10.0;
             }
             List<ReasonCount> topReasons = new ArrayList<>();
-            Map<String, Long> rm = reasonsByOp.get(op);
+            Map<String, long[]> rm = reasonsByOp.get(op);
             if (rm != null) {
                 rm.entrySet().stream()
-                        .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                        .sorted((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]))
                         .limit(4)
-                        .forEach(re -> topReasons.add(new ReasonCount(re.getKey(), re.getValue())));
+                        .forEach(re -> topReasons.add(new ReasonCount(re.getKey(), re.getValue()[0], re.getValue()[1])));
             }
-            out.add(new OperationHealth(op, attempts, failures, rate, topReasons));
+            out.add(new OperationHealth(op, attempts, failures, failedUsers, rate, topReasons));
         }
         out.sort(Comparator.comparingLong(OperationHealth::failures).reversed()
                 .thenComparing(Comparator.comparingLong(OperationHealth::attempts).reversed()));
