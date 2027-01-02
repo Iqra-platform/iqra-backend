@@ -988,14 +988,14 @@ class AdminCapacityController {
                     .put("name", "Google Cloud Run")
                     .put("status", st)
                     .put("errorRateText", String.format(Locale.ROOT, "5xx: %d (%.2f%%) · 4xx: %d", h.err5xx24h, rate5, h.err4xx24h))
-                    .put("latencyText", h.latencyP95Ms != null ? String.format(Locale.ROOT, "p50 %.0fms · p95 %.0fms", h.latencyP50Ms != null ? h.latencyP50Ms : 0, h.latencyP95Ms) : "—")
+                    .put("latencyText", h.latencyP95Ms != null ? String.format(Locale.ROOT, "p50 %s · p95 %s", formatDurationMs(h.latencyP50Ms != null ? h.latencyP50Ms : 0.0), formatDurationMs(h.latencyP95Ms)) : "—")
                     .put("detailEn", String.format(Locale.ROOT, "Cold start p95: %s · Mem p95: %s · CPU p95: %s · Peak inst: %s",
-                            h.coldStartP95Ms != null ? h.coldStartP95Ms + "ms" : "—",
+                            h.coldStartP95Ms != null ? formatDurationMs(h.coldStartP95Ms) : "—",
                             h.memoryPeakPct != null ? h.memoryPeakPct + "%" : "—",
                             h.cpuP95Pct != null ? h.cpuP95Pct + "%" : "—",
                             h.peakInstances != null ? h.peakInstances : "—"))
                     .put("detailAr", String.format(Locale.ROOT, "الإقلاع البارد p95: %s · الذاكرة p95: %s · المعالج p95: %s · ذروة النسخ: %s",
-                            h.coldStartP95Ms != null ? h.coldStartP95Ms + "ms" : "—",
+                            h.coldStartP95Ms != null ? formatDurationMs(h.coldStartP95Ms) : "—",
                             h.memoryPeakPct != null ? h.memoryPeakPct + "%" : "—",
                             h.cpuP95Pct != null ? h.cpuP95Pct + "%" : "—",
                             h.peakInstances != null ? h.peakInstances : "—"))
@@ -1291,6 +1291,12 @@ class AdminCapacityController {
                 }
             }
         }
+    }
+
+    static String formatDurationMs(Double ms) {
+        if (ms == null) return "—";
+        if (ms >= 1000.0) return String.format(Locale.ROOT, "%.1fs", ms / 1000.0);
+        return String.format(Locale.ROOT, "%.0fms", ms);
     }
 
     private static double pct(double used, double limit) {
